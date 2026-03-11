@@ -4435,7 +4435,7 @@ void GCodeProcessor::run_post_process()
                     const TimeMachine&                  machine = m_time_processor.machines[i];
                     PrintEstimatedStatistics::ETimeMode mode    = static_cast<PrintEstimatedStatistics::ETimeMode>(i);
                     if (mode == PrintEstimatedStatistics::ETimeMode::Normal || machine.enabled) {
-                        char buf[128];
+                        char buf[256];
                         if (!s_IsBBLPrinter)
                             // Orca: compatibility with klipper_estimator
                             sprintf(buf, "; estimated printing time (%s mode) = %s\n",
@@ -4452,7 +4452,7 @@ void GCodeProcessor::run_post_process()
                     const TimeMachine&                  machine = m_time_processor.machines[i];
                     PrintEstimatedStatistics::ETimeMode mode    = static_cast<PrintEstimatedStatistics::ETimeMode>(i);
                     if (mode == PrintEstimatedStatistics::ETimeMode::Normal || machine.enabled) {
-                        char buf[128];
+                        char buf[256];
                         sprintf(buf, "; estimated first layer printing time (%s mode) = %s\n",
                                 (mode == PrintEstimatedStatistics::ETimeMode::Normal) ? "normal" : "silent",
                                 get_time_dhms(machine.prepare_time).c_str());

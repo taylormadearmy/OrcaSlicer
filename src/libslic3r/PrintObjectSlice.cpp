@@ -881,7 +881,8 @@ static inline void apply_mm_segmentation(PrintObject &print_object, ThrowOnCance
                 for (size_t extruder_id = 0; extruder_id < num_extruders; ++ extruder_id) {
                     ByExtruder &region = by_extruder[extruder_id];
                     append(region.expolygons, std::move(segmentation[layer_id][extruder_id]));
-                    if (! region.expolygons.empty()) {
+                    // Guard against corrupt ExPolygons (data()==null but !empty()) from multi_material_segmentation_by_painting.
+                    if (! region.expolygons.empty() && region.expolygons.data() != nullptr) {
                         region.bbox = get_extents(region.expolygons);
                         layer_split = true;
                     }
