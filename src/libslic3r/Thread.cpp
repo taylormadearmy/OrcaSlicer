@@ -216,6 +216,12 @@ void name_tbb_thread_pool_threads_set_locale()
 		return;
 	initialized = true;
 
+#ifdef __ANDROID__
+	// On Android with TBB serial shims, the barrier-based thread naming pattern
+	// deadlocks because parallel_for runs serially — only 1 of N expected threads
+	// arrives at the barrier.  Just set locale for the current (only) thread.
+	uselocale(newlocale(LC_ALL, "C", nullptr));
+#else
 	// see GH issue #5661 PrusaSlicer hangs on Linux when run with non standard task affinity
 	// TBB will respect the task affinity mask on Linux and spawn less threads than std::thread::hardware_concurrency().
 //	const size_t nthreads_hw = std::thread::hardware_concurrency();
@@ -271,6 +277,7 @@ void name_tbb_thread_pool_threads_set_locale()
 #endif
     		}
         });
+#endif // __ANDROID__
 }
 
 }
