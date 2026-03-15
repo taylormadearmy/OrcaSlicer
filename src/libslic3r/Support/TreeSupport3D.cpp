@@ -7,6 +7,7 @@
 // CuraEngine is released under the terms of the AGPLv3 or higher.
 
 #include "TreeSupport3D.hpp"
+#include "../../../../src/sapil_diagnostics.h"
 #include "AABBTreeIndirect.hpp"
 #include "AABBTreeLines.hpp"
 #include "BuildVolume.hpp"
@@ -69,8 +70,10 @@ using namespace std::literals;
 static inline void validate_range(const Point &pt)
 {
     static constexpr const int32_t hi = 65536 * 16384;
-    if (pt.x() > hi || pt.y() > hi || -pt.x() > hi || -pt.y() > hi)
+    if (pt.x() > hi || pt.y() > hi || -pt.x() > hi || -pt.y() > hi) {
+      sapil::diagnostics_note_clipper_point(pt.x(), pt.y(), "TreeSupport3D.validate_range");
       throw ClipperLib::clipperException("Coordinate outside allowed range");
+    }
 }
 
 static inline void validate_range(const Points &points)
