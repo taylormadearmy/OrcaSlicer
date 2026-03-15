@@ -50,6 +50,10 @@
 #include <assert.h>
 #include <libslic3r/Int128.hpp>
 
+#ifdef __ANDROID__
+#include "../../../src/sapil_diagnostics.h"
+#endif
+
 #ifdef CLIPPERLIB_NAMESPACE_PREFIX
 namespace CLIPPERLIB_NAMESPACE_PREFIX {
 #endif // CLIPPERLIB_NAMESPACE_PREFIX
@@ -101,6 +105,13 @@ inline IType Round(double val)
     static constexpr const double hi = 65536. * 16383. * (sizeof(IType) == 4 ? 1 : 65536. * 65536.);
     if (v > hi || -v > hi)
         throw clipperException("Coordinate outside allowed range");
+#endif
+#ifdef __ANDROID__
+    // Guard against NaN/Inf → static_cast<int64_t> undefined behavior.
+    // ARM64 FCVTZS saturates ±Inf to INT64_MAX/MIN which exceeds Clipper's
+    // hiRange, causing non-deterministic "Coordinate outside allowed range".
+    if (std::isnan(v) || std::isinf(v))
+        throw clipperException("Coordinate overflow: NaN/Inf input to Round");
 #endif
     return static_cast<IType>(v);
 }
@@ -387,11 +398,23 @@ void IntersectPoint(TEdge &Edge1, TEdge &Edge2, IntPoint &ip)
   {
     double b1 = double(Edge1.Bot.x()) - double(Edge1.Bot.y()) * Edge1.Dx;
     double b2 = double(Edge2.Bot.x()) - double(Edge2.Bot.y()) * Edge2.Dx;
-    double q = (b2-b1) / (Edge1.Dx - Edge2.Dx);
-    y = Round<int64_t>(q);
-    ip.x() = (std::fabs(Edge1.Dx) < std::fabs(Edge2.Dx)) ?
-      Round<cInt>(Edge1.Dx * q + b1) :
-      Round<cInt>(Edge2.Dx * q + b2);
+    double denom = Edge1.Dx - Edge2.Dx;
+#ifdef __ANDROID__
+    // Near-parallel edges: denominator approaches zero, producing huge q values
+    // that overflow int64_t range. Fall back to the parallel-edge handler.
+    if (std::fabs(denom) < 1e-12) {
+      ip.y() = Edge1.Curr.y();
+      ip.x() = TopX(Edge1, ip.y());
+      y = ip.y();
+    } else
+#endif
+    {
+      double q = (b2-b1) / denom;
+      y = Round<int64_t>(q);
+      ip.x() = (std::fabs(Edge1.Dx) < std::fabs(Edge2.Dx)) ?
+        Round<cInt>(Edge1.Dx * q + b1) :
+        Round<cInt>(Edge2.Dx * q + b2);
+    }
   }
 
   ip.y() = cInt(y);
@@ -604,10 +627,14 @@ static inline void RangeTest(const IntPoint& Pt, bool& useFullRange)
 {
   if (useFullRange)
   {
-    if (Pt.x() > hiRange || Pt.y() > hiRange || -Pt.x() > hiRange || -Pt.y() > hiRange) 
+    if (Pt.x() > hiRange || Pt.y() > hiRange || -Pt.x() > hiRange || -Pt.y() > hiRange) {
+#ifdef __ANDROID__
+      sapil::diagnostics_note_clipper_point(Pt.x(), Pt.y(), "clipper.RangeTest.hiRange");
+#endif
       throw clipperException("Coordinate outside allowed range");
+    }
   }
-  else if (Pt.x() > loRange|| Pt.y() > loRange || -Pt.x() > loRange || -Pt.y() > loRange) 
+  else if (Pt.x() > loRange|| Pt.y() > loRange || -Pt.x() > loRange || -Pt.y() > loRange)
   {
     useFullRange = true;
     RangeTest(Pt, useFullRange);
