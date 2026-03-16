@@ -400,14 +400,31 @@ void IntersectPoint(TEdge &Edge1, TEdge &Edge2, IntPoint &ip)
     double b2 = double(Edge2.Bot.x()) - double(Edge2.Bot.y()) * Edge2.Dx;
     double denom = Edge1.Dx - Edge2.Dx;
 #ifdef __ANDROID__
-    // Near-parallel edges: denominator approaches zero, producing huge q values
+    // Guard 1: Near-parallel edges — denominator near zero produces huge q values
     // that overflow int64_t range. Fall back to the parallel-edge handler.
     if (std::fabs(denom) < 1e-12) {
       ip.y() = Edge1.Curr.y();
       ip.x() = TopX(Edge1, ip.y());
       y = ip.y();
-    } else
-#endif
+    } else {
+      double q = (b2-b1) / denom;
+      // Guard 2: Large-but-finite q — intersection is outside Clipper's valid coordinate
+      // range (hiRange ≈ 4.6e18). static_cast<int64_t> on ARM64 saturates infinite/out-of-
+      // range doubles to INT64_MAX (≈9.2e18 > hiRange), triggering RangeTest. Clamp by
+      // falling back to the current scanbeam edge position instead of the out-of-range point.
+      static constexpr double kClipperHiRange = 4.611686018427388e18; // matches hiRange in clipper.hpp
+      if (q > kClipperHiRange || q < -kClipperHiRange) {
+        ip.y() = Edge1.Curr.y();
+        ip.x() = TopX(Edge1, ip.y());
+        y = ip.y();
+      } else {
+        y = Round<int64_t>(q);
+        ip.x() = (std::fabs(Edge1.Dx) < std::fabs(Edge2.Dx)) ?
+          Round<cInt>(Edge1.Dx * q + b1) :
+          Round<cInt>(Edge2.Dx * q + b2);
+      }
+    }
+#else
     {
       double q = (b2-b1) / denom;
       y = Round<int64_t>(q);
@@ -415,6 +432,7 @@ void IntersectPoint(TEdge &Edge1, TEdge &Edge2, IntPoint &ip)
         Round<cInt>(Edge1.Dx * q + b1) :
         Round<cInt>(Edge2.Dx * q + b2);
     }
+#endif
   }
 
   ip.y() = cInt(y);
