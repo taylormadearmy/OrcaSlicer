@@ -107,11 +107,14 @@ inline IType Round(double val)
         throw clipperException("Coordinate outside allowed range");
 #endif
 #ifdef __ANDROID__
-    // Guard against NaN/Inf → static_cast<int64_t> undefined behavior.
-    // ARM64 FCVTZS saturates ±Inf to INT64_MAX/MIN which exceeds Clipper's
-    // hiRange, causing non-deterministic "Coordinate outside allowed range".
-    if (std::isnan(v) || std::isinf(v))
-        throw clipperException("Coordinate overflow: NaN/Inf input to Round");
+    // Guard against values that ARM64 FCVTZS saturates to INT64_MAX/MIN.
+    // NaN/Inf produce UB in static_cast<int64_t> and ARM64 saturates them.
+    // Large-but-finite doubles (e.g. ±1e19) also saturate to INT64_MAX/MIN
+    // because they exceed the representable int64_t range [−9.2e18, 9.2e18].
+    // Both cases produce coordinates that fail RangeTest downstream.
+    static constexpr double kInt64SafeLimit = 9.2e18; // just under INT64_MAX
+    if (std::isnan(v) || std::isinf(v) || v > kInt64SafeLimit || v < -kInt64SafeLimit)
+        throw clipperException("Coordinate overflow: value outside int64 range in Round");
 #endif
     return static_cast<IType>(v);
 }
@@ -382,17 +385,45 @@ void IntersectPoint(TEdge &Edge1, TEdge &Edge2, IntPoint &ip)
   if (Edge1.Dx == 0)
   {
     ip.x() = Edge1.Bot.x();
-    y = IsHorizontal(Edge2) ?
-      Edge2.Bot.y() :
-      Round<int64_t>(ip.x() / Edge2.Dx + Edge2.Bot.y() - (Edge2.Bot.x() / Edge2.Dx));
-      
+    if (IsHorizontal(Edge2)) {
+      y = Edge2.Bot.y();
+    } else {
+#ifdef __ANDROID__
+      // Guard: when Edge2.Dx is very small (near-vertical), ip.x()/Edge2.Dx can
+      // produce huge doubles that overflow int64 via ARM64 FCVTZS saturation.
+      // Fall back to the current scanbeam position instead of the overflow point.
+      double yCalc = double(ip.x()) / Edge2.Dx + double(Edge2.Bot.y()) - (double(Edge2.Bot.x()) / Edge2.Dx);
+      static constexpr double kClipperHiRange = 4.611686018427388e18;
+      if (std::isnan(yCalc) || std::isinf(yCalc) || yCalc > kClipperHiRange || yCalc < -kClipperHiRange) {
+        y = Edge1.Curr.y();
+        ip.x() = TopX(Edge1, cInt(y));
+      } else {
+        y = Round<int64_t>(yCalc);
+      }
+#else
+      y = Round<int64_t>(ip.x() / Edge2.Dx + Edge2.Bot.y() - (Edge2.Bot.x() / Edge2.Dx));
+#endif
+    }
   }
   else if (Edge2.Dx == 0)
   {
     ip.x() = Edge2.Bot.x();
-    y = IsHorizontal(Edge1) ? 
-      Edge1.Bot.y() :
-      Round<int64_t>(ip.x() / Edge1.Dx + Edge1.Bot.y() - (Edge1.Bot.x() / Edge1.Dx));
+    if (IsHorizontal(Edge1)) {
+      y = Edge1.Bot.y();
+    } else {
+#ifdef __ANDROID__
+      double yCalc = double(ip.x()) / Edge1.Dx + double(Edge1.Bot.y()) - (double(Edge1.Bot.x()) / Edge1.Dx);
+      static constexpr double kClipperHiRange = 4.611686018427388e18;
+      if (std::isnan(yCalc) || std::isinf(yCalc) || yCalc > kClipperHiRange || yCalc < -kClipperHiRange) {
+        y = Edge2.Curr.y();
+        ip.x() = TopX(Edge2, cInt(y));
+      } else {
+        y = Round<int64_t>(yCalc);
+      }
+#else
+      y = Round<int64_t>(ip.x() / Edge1.Dx + Edge1.Bot.y() - (Edge1.Bot.x() / Edge1.Dx));
+#endif
+    }
   }
   else
   {
@@ -419,9 +450,18 @@ void IntersectPoint(TEdge &Edge1, TEdge &Edge2, IntPoint &ip)
         y = ip.y();
       } else {
         y = Round<int64_t>(q);
-        ip.x() = (std::fabs(Edge1.Dx) < std::fabs(Edge2.Dx)) ?
-          Round<cInt>(Edge1.Dx * q + b1) :
-          Round<cInt>(Edge2.Dx * q + b2);
+        // Guard 3: Edge.Dx * q + b can overflow even when q is within hiRange
+        // (e.g. Dx=2.0, q=4e18 → 8e18 > INT64_MAX). Check before Round.
+        double xCalc = (std::fabs(Edge1.Dx) < std::fabs(Edge2.Dx)) ?
+          (Edge1.Dx * q + b1) : (Edge2.Dx * q + b2);
+        if (xCalc > kClipperHiRange || xCalc < -kClipperHiRange ||
+            std::isnan(xCalc) || std::isinf(xCalc)) {
+          ip.y() = Edge1.Curr.y();
+          ip.x() = TopX(Edge1, ip.y());
+          y = ip.y();
+        } else {
+          ip.x() = Round<cInt>(xCalc);
+        }
       }
     }
 #else
