@@ -236,9 +236,9 @@ struct PrintInstance
     // SoftFever
     // 
     // instance id
-    size_t               id;
+    size_t               id = 0;
     // Orca: unique id used by marlin/rrf cancel object feature
-    size_t               unique_id;
+    size_t               unique_id = 0;
 
     //BBS: instance_shift is too large because of multi-plate, apply without plate offset.
     Point shift_without_plate_offset() const;
@@ -574,8 +574,8 @@ private:
     SupportNecessaryType is_support_necessary();
 
     // XYZ in scaled coordinates
-    Vec3crd									m_size;
-    double                                  m_max_z;
+    Vec3crd									m_size = Vec3crd::Zero();
+    double                                  m_max_z = 0.0;
     PrintObjectConfig                       m_config;
     // Translation in Z + Rotation + Scaling / Mirroring.
     Transform3d                             m_trafo = Transform3d::Identity();
@@ -583,7 +583,7 @@ private:
     std::vector<PrintInstance>              m_instances;
     // The mesh is being centered before thrown to Clipper, so that the Clipper's fixed coordinates require less bits.
     // This is the adjustment of the  the Object's coordinate system towards PrintObject's coordinate system.
-    Point                                   m_center_offset;
+    Point                                   m_center_offset = Point(0, 0);
 
     // Object split into layer ranges and regions with their associated configurations.
     // Shared among PrintObjects created for the same ModelObject.
@@ -616,7 +616,7 @@ private:
     // SoftFever
     // 
     // object id
-    size_t               m_id;
+    size_t               m_id = 0;
     void apply_conical_overhang();
 
  public:
@@ -630,16 +630,16 @@ private:
 struct FakeWipeTower
 {
     // generate fake extrusion
-    Vec2f pos;
-    float width;
-    float height;
-    float layer_height;
-    float depth;
+    Vec2f pos = Vec2f::Zero();
+    float width = 0.f;
+    float height = 0.f;
+    float layer_height = 0.f;
+    float depth = 0.f;
     std::vector<std::pair<float, float>> z_and_depth_pairs;
-    float brim_width;
-    float rotation_angle;
-    float cone_angle;
-    Vec2d plate_origin;
+    float brim_width = 0.f;
+    float rotation_angle = 0.f;
+    float cone_angle = 0.f;
+    Vec2d plate_origin = Vec2d::Zero();
 
     void set_fake_extrusion_data(Vec2f p, float w, float h, float lh, float d, float bd, Vec2d o)
     {
@@ -1097,7 +1097,7 @@ private:
     PrintRegionPtrs                         m_print_regions;
     
     //SoftFever
-    bool m_isBBLPrinter;
+    bool m_isBBLPrinter = false;
 
     // Ordered collections of extrusion paths to build skirt loops and brim.
     ExtrusionEntityCollection               m_skirt;
@@ -1121,7 +1121,7 @@ private:
     bool                                    m_support_used {false};
 
     //BBS: plate's origin
-    Vec3d   m_origin;
+    Vec3d   m_origin = Vec3d::Zero();
     //BBS: modified_count
     int     m_modified_count {0};
     //BBS
