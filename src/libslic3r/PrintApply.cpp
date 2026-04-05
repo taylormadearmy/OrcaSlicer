@@ -1581,10 +1581,19 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                     used_facet_states[state_idx] |= volume_used_facet_states[state_idx];
             }
 
+            // H2C fold: Bambu H2C (dual-AMS) models use paint states 1-8,
+            // but Snapmaker U1 has 4 extruders. Fold states 5-8 → 1-4 so
+            // painting_extruders only contains valid 1-based extruder IDs.
             for (size_t state_idx = static_cast<size_t>(EnforcerBlockerType::Extruder1); state_idx < used_facet_states.size(); ++state_idx) {
-                if (used_facet_states[state_idx])
-                    painting_extruders.emplace_back(state_idx);
+                if (used_facet_states[state_idx]) {
+                    unsigned int ext_id = static_cast<unsigned int>(state_idx);
+                    // Fold H2C states 5-8 to 1-4 (same physical filament slots)
+                    if (ext_id > num_extruders)
+                        ext_id = ((ext_id - 1) % num_extruders) + 1;
+                    painting_extruders.emplace_back(ext_id);
+                }
             }
+            sort_remove_duplicates(painting_extruders);
         }
         if (model_object_status.print_object_regions_status == ModelObjectStatus::PrintObjectRegionsStatus::Valid) {
             // Verify that the trafo for regions & volume bounding boxes thus for regions is still applicable.
