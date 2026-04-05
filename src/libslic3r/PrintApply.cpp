@@ -1861,6 +1861,23 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
                                                      static_cast<unsigned int>(state_idx),
                                                      num_extruders,
                                                      painting_extruders);
+                } else if (num_extruders > 0) {
+                    // H2C fold: Bambu H2C (dual-AMS) models use paint states 1-8,
+                    // but Snapmaker U1 has 4 extruders. Fold states above the
+                    // available filament range modulo num_extruders so they land
+                    // on a valid 1-based physical extruder ID instead of being
+                    // silently dropped (which previously caused colored_3DBenchy
+                    // to slice with 3 colours instead of 4).
+                    // NOTE: this branch fires only for state_idx > num_total_filaments
+                    // (= num_extruders + mixed.enabled_count()). On U1 today
+                    // enabled_count() == 0 so the threshold equals num_extruders, matching the
+                    // original pre-v2.3.3 fold gate. If mixed-filament is ever enabled on U1,
+                    // the fold catches only states above the *widened* virtual range — states
+                    // inside the virtual range route through the literal path above.
+                    assert(m_mixed_filament_mgr.enabled_count() == 0 && "H2C fold skips mixed-component expansion; re-evaluate when mixed-filament is enabled on U1");
+                    unsigned int ext_id = static_cast<unsigned int>(state_idx);
+                    ext_id = ((ext_id - 1) % num_extruders) + 1;
+                    painting_extruders.emplace_back(ext_id);
                 } else
                     ++dropped_painted_states;
             }

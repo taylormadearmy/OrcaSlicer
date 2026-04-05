@@ -1422,12 +1422,24 @@ int TriangleSelector::num_facets(EnforcerBlockerType state) const
     return cnt;
 }
 
+// H2C fold: Bambu H2C (dual-AMS) models use paint states 1-8 for 8 slots,
+// but Snapmaker U1 has 4 extruders. States 5-8 map to the same physical
+// filaments as states 1-4, so when querying state N (1-4) also collect N+4.
+static bool h2c_state_matches(EnforcerBlockerType actual, EnforcerBlockerType query) {
+    static_assert(int(EnforcerBlockerType::ExtruderMax) >= 8, "H2C fold assumes >= 8 paint states");
+    if (actual == query) return true;
+    // Fold state N+4 → N for N in [1..4] (Extruder5-8 → Extruder1-4)
+    int a = static_cast<int>(actual);
+    int q = static_cast<int>(query);
+    return (q >= 1 && q <= 4 && a == q + 4);
+}
+
 indexed_triangle_set TriangleSelector::get_facets(EnforcerBlockerType state) const
 {
     indexed_triangle_set out;
     std::vector<int> vertex_map(m_vertices.size(), -1);
     for (const Triangle& tr : m_triangles) {
-        if (tr.valid() && ! tr.is_split() && tr.get_state() == state) {
+        if (tr.valid() && ! tr.is_split() && h2c_state_matches(tr.get_state(), state)) {
             stl_triangle_vertex_indices indices;
             for (int i=0; i<3; ++i) {
                 int j = tr.verts_idxs[i];
@@ -1459,7 +1471,7 @@ void TriangleSelector::get_facets(std::vector<indexed_triangle_set>& facets_per_
         std::vector<int> vertex_map(m_vertices.size(), -1);
 
         for (const Triangle& tr : m_triangles) {
-            if (tr.valid() && !tr.is_split() && tr.get_state() == (EnforcerBlockerType)type) {
+            if (tr.valid() && !tr.is_split() && h2c_state_matches(tr.get_state(), (EnforcerBlockerType)type)) {
                 stl_triangle_vertex_indices indices;
                 for (int i = 0; i < 3; ++i) {
                     int j = tr.verts_idxs[i];
@@ -1513,7 +1525,7 @@ void TriangleSelector::get_facets_strict_recursive(
                 m_triangles[tr.children[i]],
                 this->child_neighbors(tr, neighbors, i),
                 state, out_triangles);
-    } else if (tr.get_state() == state)
+    } else if (h2c_state_matches(tr.get_state(), state))
         this->get_facets_split_by_tjoints({tr.verts_idxs[0], tr.verts_idxs[1], tr.verts_idxs[2]}, neighbors, out_triangles);
 }
 
