@@ -1460,6 +1460,15 @@ void TriangleSelector::get_facets(std::vector<indexed_triangle_set>& facets_per_
 {
     facets_per_type.clear();
 
+    // The multi-state variant emits ONE bucket per state in [NONE..max_state],
+    // so callers iterating all buckets see every triangle exactly once. The
+    // H2C fold (used by the single-state variant for the slicer's states-1-4
+    // segmentation pass) would double-count state-5-8 triangles into both
+    // buckets {1..4} via the fold AND {5..8} via the direct match — Buzz
+    // Lightyear plate 8 (paint state 6 = filament 6 = red) was rendering
+    // 50/50 red+blue in the prepare preview because the fold matched bucket 2
+    // as well. Direct equality only here (handled by the upstream v2.3.3
+    // rewrite of this loop's inner predicate; bound trimmed to max_state).
     int max_state = int(EnforcerBlockerType::NONE);
     for (const Triangle &tr : m_triangles)
         if (tr.valid() && !tr.is_split())
@@ -1471,7 +1480,7 @@ void TriangleSelector::get_facets(std::vector<indexed_triangle_set>& facets_per_
         std::vector<int> vertex_map(m_vertices.size(), -1);
 
         for (const Triangle& tr : m_triangles) {
-            if (tr.valid() && !tr.is_split() && h2c_state_matches(tr.get_state(), (EnforcerBlockerType)type)) {
+            if (tr.valid() && !tr.is_split() && tr.get_state() == (EnforcerBlockerType)type) {
                 stl_triangle_vertex_indices indices;
                 for (int i = 0; i < 3; ++i) {
                     int j = tr.verts_idxs[i];
