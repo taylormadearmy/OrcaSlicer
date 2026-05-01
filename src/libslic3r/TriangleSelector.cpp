@@ -1434,6 +1434,21 @@ static bool h2c_state_matches(EnforcerBlockerType actual, EnforcerBlockerType qu
     return (q >= 1 && q <= 4 && a == q + 4);
 }
 
+// Single-state variant: retains the H2C fold so the slicer's painted
+// segmentation pass (MultiMaterialSegmentation::extract_colored_segments
+// per-extruder query loop) picks up paint states 5-8 alongside 1-4 on
+// genuine H2C files (colored_3DBenchy: filament_colour.size() = 4 →
+// num_facets_states = 5 → slicer iterates states 1-4 only). Removing the
+// fold here would re-introduce the v1.6.x H2C bug (commit 3256df119e).
+//
+// CAUTION: the fold has no provenance check — it activates on any query
+// in [1..4] regardless of whether the file is genuinely H2C. Files with
+// >4 declared filaments that paint with state in 5..8 will see those
+// triangles double-projected (once via fold into state-(N-4), once
+// directly). See multi-state get_facets below for context. If this
+// surfaces in saved G-code (Buzz plate 8 verification covers it), the
+// proper fix is to make the fold provenance-aware (e.g. only when
+// num_facets_states <= 5).
 indexed_triangle_set TriangleSelector::get_facets(EnforcerBlockerType state) const
 {
     indexed_triangle_set out;
