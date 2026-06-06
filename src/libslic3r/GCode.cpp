@@ -8707,7 +8707,14 @@ std::string GCode::set_object_info(Print* print)
                 auto bbox      = inst.get_bounding_box();
                 auto center    = print->translate_to_print_space(Vec2d(bbox.center().x(), bbox.center().y()));
                 auto inst_name = get_instance_name(object, inst);
+#ifdef __ANDROID__
+                // F71: Snapmaker U1 firmware is Klipper-based and uses EXCLUDE_OBJECT_DEFINE
+                // unconditionally; M486 is not implemented. Force the Klipper-style emission
+                // path for all gcode_flavors on Android.
+                if (true) {
+#else
                 if (gflavor == gcfKlipper) {
+#endif
                     gcode << "EXCLUDE_OBJECT_DEFINE NAME=" << inst_name << " CENTER=" << center.x() << "," << center.y()
                           << " POLYGON=" << polygon_to_string(inst.get_convex_hull_2d(), print) << "\n";
                 } else if (gflavor == gcfMarlinLegacy || gflavor == gcfMarlinFirmware || gflavor == gcfRepRapFirmware) {
