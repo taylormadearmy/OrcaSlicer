@@ -50,6 +50,13 @@ protected:
     struct Vertex;
 
 public:
+    // M3-B (Full-Spectrum mix): suppress the H2C state fold (5-8 → 1-4) during
+    // painted-region segmentation when the active Print defines virtual mix
+    // filaments, so mix paint states (num_physical + k) are matched directly and
+    // resolve to the mix instead of collapsing onto a physical extruder.
+    static void set_mixed_filament_segmentation_active(bool active);
+    static bool mixed_filament_segmentation_active();
+
     enum CursorType {
         CIRCLE,
         SPHERE,

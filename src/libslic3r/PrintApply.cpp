@@ -1457,6 +1457,13 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
     // Used for extruder ID clamping so that virtual IDs are accepted.
     size_t num_total_filaments = m_mixed_filament_mgr.total_filaments(num_extruders);
 
+    // M3-B (Full-Spectrum mix): when virtual mix filaments exist, paint states
+    // num_physical+1 … total are mix IDs, not H2C duplicates of physical 1-4.
+    // Disable the H2C state fold in TriangleSelector so painted-region
+    // segmentation routes mix states to their own channel (and they resolve to
+    // the mix per layer) instead of collapsing onto a single physical extruder.
+    TriangleSelector::set_mixed_filament_segmentation_active(num_total_filaments > num_extruders);
+
     ModelObjectStatusDB model_object_status_db;
 
     // 1) Synchronize model objects.

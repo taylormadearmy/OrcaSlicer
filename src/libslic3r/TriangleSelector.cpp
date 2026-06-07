@@ -1,6 +1,7 @@
 #include "TriangleSelector.hpp"
 #include "Model.hpp"
 
+#include <atomic>
 #include <boost/container/small_vector.hpp>
 #include <boost/log/trivial.hpp>
 #include <cstddef>
@@ -1422,12 +1423,31 @@ int TriangleSelector::num_facets(EnforcerBlockerType state) const
     return cnt;
 }
 
+// M3-B (Full-Spectrum mix): when the active Print defines mixed (virtual)
+// filaments, paint states 5+ are VIRTUAL filament IDs (num_physical + k), NOT
+// H2C duplicates of physical 1-4. Folding them would route a mix-painted region
+// onto a single physical extruder (e.g. state 5 → physical 1) and the mix would
+// never blend. The slicer sets this flag (Print::apply) when total_filaments >
+// num_physical so the H2C fold is suppressed for mix prints. Genuine H2C files
+// (no mix definitions) leave it false and keep the historical fold.
+static std::atomic_bool s_mixed_filament_segmentation_active{ false };
+void TriangleSelector::set_mixed_filament_segmentation_active(bool active) {
+    s_mixed_filament_segmentation_active.store(active, std::memory_order_relaxed);
+}
+bool TriangleSelector::mixed_filament_segmentation_active() {
+    return s_mixed_filament_segmentation_active.load(std::memory_order_relaxed);
+}
+
 // H2C fold: Bambu H2C (dual-AMS) models use paint states 1-8 for 8 slots,
 // but Snapmaker U1 has 4 extruders. States 5-8 map to the same physical
 // filaments as states 1-4, so when querying state N (1-4) also collect N+4.
 static bool h2c_state_matches(EnforcerBlockerType actual, EnforcerBlockerType query) {
     static_assert(int(EnforcerBlockerType::ExtruderMax) >= 8, "H2C fold assumes >= 8 paint states");
     if (actual == query) return true;
+    // M3-B: suppress the fold when virtual mix filaments are active — states 5+
+    // are mix ids, not H2C duplicates. Direct equality only (already handled above).
+    if (s_mixed_filament_segmentation_active.load(std::memory_order_relaxed))
+        return false;
     // Fold state N+4 → N for N in [1..4] (Extruder5-8 → Extruder1-4)
     int a = static_cast<int>(actual);
     int q = static_cast<int>(query);
