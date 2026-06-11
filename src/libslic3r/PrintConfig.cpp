@@ -6420,7 +6420,11 @@ void PrintConfigDef::init_fff_params()
     def->category = L("Quality");
     def->tooltip = L("Enables pattern digits 5-9 for Mixed Filament virtual colors.");
     def->mode = comAdvanced;
-    def->set_default_value(new ConfigOptionBool(true));
+    // NEOTKO_COLORMIX_TAG — v1 default false: the preset path feeds explicit
+    // physical tool ids (interlayer_colormix_tool_a/b/c/d) resolved from the mix
+    // recipe in the sapil layer, so no per-layer MixedFilament resolve runs on the
+    // hot path. (Fork shipped true; we never rely on virtual-digit expansion.)
+    def->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("interlayer_colormix_angle", coInt);
     def->label = L("Infill angle override");

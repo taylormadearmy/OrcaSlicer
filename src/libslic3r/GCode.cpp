@@ -3990,6 +3990,12 @@ LayerResult GCode::process_layer(const Print& print,
 
     // Group extrusions by an extruder, then by an object, an island and a region.
     std::map<unsigned int, std::vector<ObjectByExtruder>> by_extruder;
+    // NEOTKO_COLORMIX_TAG_START — lifetime holder for ColorMix-decoded tool buckets.
+    // Region::append() stores NON-OWNED pointers into by_region; the cloned per-tool
+    // bucket collections must outlive this whole process_layer() emission. Kept here
+    // (function scope) so every routed bucket pointer stays valid until G-code is built.
+    std::vector<std::unique_ptr<ExtrusionEntityCollection>> colormix_bucket_storage;
+    // NEOTKO_COLORMIX_TAG_END
     bool is_anything_overridden = const_cast<LayerTools&>(layer_tools).wiping_extrusions().is_anything_overridden();
     for (const LayerToPrint& layer_to_print : layers) {
         if (layer_to_print.support_layer != nullptr) {
@@ -4137,6 +4143,90 @@ LayerResult GCode::process_layer(const Print& print,
                         const auto* extrusions = static_cast<const ExtrusionEntityCollection*>(ee);
                         if (extrusions->entities.empty()) // This shouldn't happen but first_point() would fail.
                             continue;
+
+                        // NEOTKO_COLORMIX_TAG_START — ColorMix tool routing.
+                        // If this INFILL collection contains mm3_per_mm-encoded paths
+                        // (>= 10.0, written by SurfaceColorMix::assign_and_group_tools),
+                        // decode each path's tool and route per-tool buckets to their
+                        // own by_extruder slot. Each bucket emits under its own T<n> in
+                        // its own extruder-loop pass, producing the per-line top-surface
+                        // colour switches. Plain (unencoded) paths fall through to the
+                        // normal routing below.
+                        if (entity_type == ObjectByExtruder::Island::Region::INFILL) {
+                            bool has_colormix = false;
+                            for (const ExtrusionEntity* ce : extrusions->entities) {
+                                if (const auto* cp = dynamic_cast<const ExtrusionPath*>(ce)) {
+                                    if (cp->mm3_per_mm >= 10.0) { has_colormix = true; break; }
+                                } else if (const auto* sub = dynamic_cast<const ExtrusionEntityCollection*>(ce)) {
+                                    for (const ExtrusionEntity* se : sub->entities)
+                                        if (const auto* sp = dynamic_cast<const ExtrusionPath*>(se))
+                                            if (sp->mm3_per_mm >= 10.0) { has_colormix = true; break; }
+                                    if (has_colormix) break;
+                                }
+                            }
+                            if (has_colormix) {
+                                // Fallback extruder for any unencoded path in the EEC.
+                                int cm_fallback = layer_tools.extruder(*extrusions, region);
+                                if (!layer_tools.has_extruder(cm_fallback))
+                                    cm_fallback = layer_tools.extruders.back();
+                                // Decoded tool ids are 0-based physical indices (set from the
+                                // mix recipe's components, always < num_physical). Clamp to the
+                                // physical extruder range as a safety net (U1 = 4 → [0,3]).
+                                const int cm_clamp_max = 4;
+                                // Buckets in first-appearance order (no fixed pass concept for ColorMix).
+                                std::vector<unsigned int> cm_order;
+                                std::map<unsigned int, std::unique_ptr<ExtrusionEntityCollection>> cm_buckets;
+                                auto cm_decode_one = [&](const ExtrusionPath* cp) {
+                                    ExtrusionPath decoded(*cp);
+                                    unsigned int tool_id;
+                                    if (decoded.mm3_per_mm >= 10.0) {
+                                        int t = static_cast<int>(decoded.mm3_per_mm / 10.0) - 1;
+                                        decoded.mm3_per_mm -= static_cast<double>(t + 1) * 10.0; // restore real value
+                                        if (t < 0) t = 0;
+                                        if (t > cm_clamp_max - 1) t = cm_clamp_max - 1;
+                                        tool_id = static_cast<unsigned int>(t);
+                                    } else {
+                                        tool_id = static_cast<unsigned int>(std::max(0, cm_fallback));
+                                    }
+                                    if (!cm_buckets[tool_id]) {
+                                        cm_buckets[tool_id] = std::make_unique<ExtrusionEntityCollection>();
+                                        cm_buckets[tool_id]->no_sort = true;
+                                        cm_order.push_back(tool_id);
+                                    }
+                                    cm_buckets[tool_id]->append(decoded);
+                                };
+                                for (const ExtrusionEntity* ce : extrusions->entities) {
+                                    if (const auto* cp = dynamic_cast<const ExtrusionPath*>(ce)) {
+                                        cm_decode_one(cp);
+                                    } else if (const auto* sub = dynamic_cast<const ExtrusionEntityCollection*>(ce)) {
+                                        for (const ExtrusionEntity* se : sub->entities)
+                                            if (const auto* sp = dynamic_cast<const ExtrusionPath*>(se))
+                                                cm_decode_one(sp);
+                                    }
+                                }
+                                for (unsigned int tool_id : cm_order) {
+                                    auto& bucket = cm_buckets[tool_id];
+                                    if (!bucket || bucket->entities.empty()) continue;
+                                    const ExtrusionEntityCollection* bucket_ptr = bucket.get();
+                                    colormix_bucket_storage.emplace_back(std::move(bucket));
+                                    std::vector<ObjectByExtruder::Island>& islands =
+                                        object_islands_by_extruder(by_extruder, tool_id,
+                                            &layer_to_print - layers.data(), layers.size(), n_slices + 1);
+                                    for (size_t i = 0; i <= n_slices; ++i) {
+                                        bool   last       = i == n_slices;
+                                        size_t island_idx = last ? n_slices : slices_test_order[i];
+                                        if (last || point_inside_surface(island_idx, bucket_ptr->first_point())) {
+                                            if (islands[island_idx].by_region.empty())
+                                                islands[island_idx].by_region.assign(print.num_print_regions(), ObjectByExtruder::Island::Region());
+                                            islands[island_idx].by_region[region.print_region_id()].append(entity_type, bucket_ptr, nullptr);
+                                            break;
+                                        }
+                                    }
+                                }
+                                continue; // ColorMix collection fully routed — skip default routing.
+                            }
+                        }
+                        // NEOTKO_COLORMIX_TAG_END
 
                         // This extrusion is part of certain Region, which tells us which extruder should be used for it:
                         int correct_extruder_id = layer_tools.extruder(*extrusions, region);
@@ -6307,7 +6397,12 @@ bool GCode::needs_retraction(const Polyline& travel, ExtrusionRole role, LiftTyp
                     return false;
     }
     // BBS: need retract when long moving to print perimeter to avoid dropping of material
-    if (!is_perimeter(role) && m_config.reduce_infill_retraction && m_layer != nullptr && m_config.sparse_infill_density.value > 0 &&
+    // NEOTKO_COLORMIX_TAG — exclude TOP-surface roles from reduce_infill_retraction:
+    // ColorMix splits a top surface into multiple tools, so travels between the
+    // per-tool segments cross visible top geometry — skipping retraction there
+    // would leave colour-boundary stringing on the visible surface.
+    if (role != erTopSolidInfill && role != erPenultimateInfill &&
+        !is_perimeter(role) && m_config.reduce_infill_retraction && m_layer != nullptr && m_config.sparse_infill_density.value > 0 &&
         m_retract_when_crossing_perimeters.travel_inside_internal_regions(*m_layer, travel))
         // Skip retraction if travel is contained in an internal slice *and*
         // internal infill is enabled (so that stringing is entirely not visible).

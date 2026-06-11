@@ -19,6 +19,11 @@
 #include "FillConcentric.hpp"
 #include "libslic3r.h"
 
+// NEOTKO_COLORMIX_TAG_START — Surface ColorMix port (OrcaFS-NeotkoCM @ v1.9).
+// See docs/superpowers/exploration/2026-06-11-colormix-port-recon.md.
+#include "../SurfaceColorMix.hpp"
+// NEOTKO_COLORMIX_TAG_END
+
 namespace Slic3r {
 
 // Calculate infill rotation angle (in radians) for a given layer from a rotation template.
@@ -1301,6 +1306,37 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
 				m_regions[surface_fill.region_id]->fills.entities);
 		}
     }
+
+    // NEOTKO_COLORMIX_TAG_START — Apply Surface ColorMix to top surfaces.
+    // assign_and_group_tools() splits each top-surface zig-zag path into
+    // individual lines, assigns tools cyclically per the pattern/recipe, and
+    // tool-encodes them in mm3_per_mm (decoded later in GCode.cpp). Enablement
+    // is the preset path: region.config().interlayer_colormix_enabled, set from
+    // our mix-extruder gate by the sapil layer (sapil_print.cpp). v1 is TOP-only
+    // (surface=1) and explicit physical tools (use_virtual=0 → mgr stays null),
+    // so no MixedFilament resolve runs on this hot path.
+    for (LayerRegion *layerm : m_regions) {
+        if (layerm->fills.entities.empty()) continue;
+        const PrintRegionConfig &_cm_cfg = layerm->region().config();
+        if (!_cm_cfg.interlayer_colormix_enabled.value) continue;
+        // Filament filter (0 = all regions).
+        const int _ff_cm = _cm_cfg.interlayer_colormix_filament_filter.value;
+        if (_ff_cm > 0 && _cm_cfg.solid_infill_filament.value != _ff_cm) continue;
+        // Zone filter per role (top_zone == 0 → any top layer; 1 → outermost only).
+        const bool _cm_top_ok  = (_cm_cfg.interlayer_colormix_top_zone.value == 0) ||
+                                 (this->upper_layer == nullptr);
+        const bool _cm_penu_ok = (_cm_cfg.interlayer_colormix_penu_zone.value == 0) ||
+                                 (this->upper_layer != nullptr &&
+                                  this->upper_layer->upper_layer == nullptr);
+        if (!_cm_top_ok && !_cm_penu_ok) continue;
+        // Explicit-tool path: mgr=nullptr, num_physical=0, print_object=nullptr.
+        SurfaceColorMix::assign_and_group_tools(
+            layerm->fills, _cm_cfg, erNone, (int)this->id(),
+            _cm_top_ok, _cm_penu_ok,
+            /*mgr=*/nullptr, /*num_physical=*/0,
+            /*print_object=*/nullptr, this->print_z, this->height);
+    }
+    // NEOTKO_COLORMIX_TAG_END
 
     // add thin fill regions
     // Unpacks the collection, creates multiple collections per path.

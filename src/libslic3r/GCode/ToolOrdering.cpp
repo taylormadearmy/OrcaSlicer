@@ -539,14 +539,24 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
 
             bool has_infill       = false;
             bool has_solid_infill = false;
+            // NEOTKO_COLORMIX_TAG_START — track top-surface infill so ColorMix
+            // component tools get registered into layer_tools.extruders (so the
+            // wipe-tower partitioning accounts for the per-line tool switches the
+            // SLICE side emits — registration MUST match assign_and_group_tools).
+            bool has_top_surface_infill = false;
+            // NEOTKO_COLORMIX_TAG_END
             bool something_nonoverriddable = false;
             for (const ExtrusionEntity *ee : layerm->fills.entities) {
                 // fill represents infill extrusions of a single island.
                 const auto *fill = dynamic_cast<const ExtrusionEntityCollection*>(ee);
                 ExtrusionRole role = fill->entities.empty() ? erNone : fill->entities.front()->role();
-                if (is_solid_infill(role))
+                if (is_solid_infill(role)) {
                     has_solid_infill = true;
-                else if (role != erNone)
+                    // NEOTKO_COLORMIX_TAG_START
+                    if (role == erTopSolidInfill || role == erPenultimateInfill)
+                        has_top_surface_infill = true;
+                    // NEOTKO_COLORMIX_TAG_END
+                } else if (role != erNone)
                     has_infill = true;
 
                 if (m_print_config_ptr) {
@@ -564,6 +574,28 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
             	} else if (has_solid_infill || has_infill)
             		layer_tools.extruders.emplace_back(extruder_override);
             }
+            // NEOTKO_COLORMIX_TAG_START — register ColorMix top-surface component
+            // tools into layer_tools.extruders (1-based here; reorder_extruders()
+            // converts to 0-based later). v1 is preset-mode + TOP-only + explicit
+            // physical tools (interlayer_colormix_tool_a/b/c/d, 0-based; -1 = off).
+            // This MUST register exactly the tools assign_and_group_tools will emit
+            // or the wipe-tower plan diverges ("append_tcr unexpected").
+            if (has_top_surface_infill && region.config().interlayer_colormix_enabled.value) {
+                const auto& cm_cfg = region.config();
+                const int cm_surf  = cm_cfg.interlayer_colormix_surface.value; // 0=Both,1=Top,2=Penu
+                if (cm_surf == 0 || cm_surf == 1) {
+                    const int cm_tools[4] = {
+                        cm_cfg.interlayer_colormix_tool_a.value,
+                        cm_cfg.interlayer_colormix_tool_b.value,
+                        cm_cfg.interlayer_colormix_tool_c.value,
+                        cm_cfg.interlayer_colormix_tool_d.value,
+                    };
+                    for (int t : cm_tools)
+                        if (t >= 0)
+                            layer_tools.extruders.emplace_back(static_cast<unsigned int>(t + 1));
+                }
+            }
+            // NEOTKO_COLORMIX_TAG_END
             if (has_solid_infill || has_infill)
                 layer_tools.has_object = true;
         }

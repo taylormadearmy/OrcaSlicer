@@ -876,6 +876,17 @@ public:
     // List of mesh facets painted for fuzzy skin.
     FacetsAnnotation    fuzzy_skin_facets;
 
+    // NEOTKO_COLORMIX_TAG_START — Surface ColorMix 3D-Painter state (ported from
+    // OrcaFS-NeotkoCM @ v1.9). Compile dependency of SurfaceColorMix.cpp's painter
+    // helpers. In our v1 (preset-mode-only) port these stay empty/zero so
+    // object_has_any_colormix_paint() returns false and painter mode is never
+    // entered — preset-mode ColorMix is driven entirely by PrintRegionConfig keys.
+    // Per-triangle slot 0..15 stored via TriangleSelector (4-bit width, like MMU).
+    FacetsAnnotation    color_mix_paint_facets;
+    // Slot → SurfaceEffectProfile id mapping. Index 0 unused (slot 0 = unpainted).
+    int                 colormix_slot_to_profile_id[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+    // NEOTKO_COLORMIX_TAG_END
+
     // BBS: quick access for volume extruders, 1 based
     mutable std::vector<int> mmuseg_extruders;
     mutable Timestamp        mmuseg_ts;
@@ -1101,9 +1112,14 @@ private:
         name(other.name), source(other.source), m_mesh(other.m_mesh), m_convex_hull(other.m_convex_hull),
         config(other.config), m_type(other.m_type), object(object), m_transformation(other.m_transformation),
         supported_facets(other.supported_facets), seam_facets(other.seam_facets), mmu_segmentation_facets(other.mmu_segmentation_facets),
-        fuzzy_skin_facets(other.fuzzy_skin_facets), cut_info(other.cut_info), text_configuration(other.text_configuration), emboss_shape(other.emboss_shape)
+        fuzzy_skin_facets(other.fuzzy_skin_facets),
+        color_mix_paint_facets(other.color_mix_paint_facets), // NEOTKO_COLORMIX_TAG
+        cut_info(other.cut_info), text_configuration(other.text_configuration), emboss_shape(other.emboss_shape)
     {
-		assert(this->id().valid()); 
+        // NEOTKO_COLORMIX_TAG — carry the slot→profile table on clone.
+        for (int _s = 0; _s < 16; ++_s)
+            this->colormix_slot_to_profile_id[_s] = other.colormix_slot_to_profile_id[_s];
+		assert(this->id().valid());
         assert(this->config.id().valid()); 
         assert(this->supported_facets.id().valid());
         assert(this->seam_facets.id().valid());
