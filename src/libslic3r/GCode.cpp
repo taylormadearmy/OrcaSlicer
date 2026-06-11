@@ -4085,6 +4085,43 @@ static std::vector<unsigned int> pointillism_sequence_for_row_for_gcode(const Mi
     return {};
 }
 
+// Build a weighted interleaved component sequence (1-based physical tool ids) for
+// within-layer top-surface mixing. Unlike the layer-cadence resolution in
+// MixedFilamentManager::resolve, this applies to a mix row irrespective of its
+// distribution_mode: the top solid infill of a mix region is split per-line across
+// all component tools within a single layer. Returns an empty vector unless the
+// sequence covers at least two unique valid physical tools.
+static std::vector<unsigned int> top_surface_mix_sequence_for_row(const MixedFilament& mf, size_t num_physical)
+{
+    if (!mf.enabled || num_physical == 0)
+        return {};
+
+    const std::vector<unsigned int> gradient_ids = decode_gradient_component_ids_for_gcode(mf, num_physical);
+    if (gradient_ids.size() >= 2) {
+        const std::vector<int> gradient_weights = decode_gradient_component_weights_for_gcode(mf, gradient_ids.size());
+        std::vector<unsigned int> weighted =
+            build_weighted_gradient_sequence_for_gcode(gradient_ids,
+                gradient_weights.empty() ? std::vector<int>(gradient_ids.size(), 1) : gradient_weights);
+        if (unique_extruder_count_for_gcode(weighted, num_physical) >= 2)
+            return weighted;
+        return {};
+    }
+
+    if (mf.component_a < 1 || mf.component_a > num_physical ||
+        mf.component_b < 1 || mf.component_b > num_physical ||
+        mf.component_a == mf.component_b)
+        return {};
+
+    const int ratio_a = std::max(0, mf.ratio_a);
+    const int ratio_b = std::max(0, mf.ratio_b);
+    std::vector<unsigned int> sequence = build_weighted_gradient_sequence_for_gcode(
+        { mf.component_a, mf.component_b },
+        (ratio_a == 0 && ratio_b == 0) ? std::vector<int>{ 1, 1 } : std::vector<int>{ ratio_a, ratio_b });
+    if (unique_extruder_count_for_gcode(sequence, num_physical) >= 2)
+        return sequence;
+    return {};
+}
+
 static void split_polyline_by_length_for_pointillism(const Polyline& src,
                                                      const double    split_length,
                                                      Polylines&      out)
@@ -4212,6 +4249,131 @@ static bool split_extrusion_collection_for_pointillism_paths(
                     continue;
                 }
                 unsigned int extruder_id = sequence[sequence_idx % sequence.size()];
+                append_piece(extruder_id, path, piece);
+                ++sequence_idx;
+            }
+        };
+
+        if (const auto* path = dynamic_cast<const ExtrusionPath*>(entity)) {
+            split_one_path(*path);
+        } else if (const auto* multipath = dynamic_cast<const ExtrusionMultiPath*>(entity)) {
+            for (const ExtrusionPath& path : multipath->paths)
+                split_one_path(path);
+        } else if (const auto* loop = dynamic_cast<const ExtrusionLoop*>(entity)) {
+            for (const ExtrusionPath& path : loop->paths)
+                split_one_path(path);
+        }
+    }
+
+    for (const std::unique_ptr<ExtrusionEntityCollection>& bucket : out_by_extruder) {
+        if (bucket && !bucket->entities.empty())
+            ++out_stats.bucket_count;
+    }
+    return out_stats.segment_count > 0;
+}
+
+// Split a polyline into straight runs at direction changes (~45 degree threshold),
+// so each straight top-surface infill line becomes one piece. Sibling of
+// split_polyline_by_length_for_pointillism, but piece boundaries follow the fill
+// geometry instead of a fixed length.
+static void split_polyline_at_direction_changes_for_top_surface(const Polyline& src, Polylines& out)
+{
+    out.clear();
+    const Points& pts = src.points;
+    if (pts.size() < 2)
+        return;
+
+    constexpr double k_direction_change_cos = 0.7071; // cos(45 deg)
+    Polyline current;
+    current.points.push_back(pts.front());
+    double prev_dx  = 0.;
+    double prev_dy  = 0.;
+    bool   has_prev = false;
+    for (size_t i = 1; i < pts.size(); ++i) {
+        const double dx  = double(pts[i].x() - pts[i - 1].x());
+        const double dy  = double(pts[i].y() - pts[i - 1].y());
+        const double len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1.0) {
+            // Degenerate / sub-unit segment: keep accumulating, do not update direction.
+            current.points.push_back(pts[i]);
+            continue;
+        }
+        const double nx = dx / len;
+        const double ny = dy / len;
+        if (has_prev && (prev_dx * nx + prev_dy * ny) < k_direction_change_cos) {
+            current.points.push_back(pts[i]);
+            if (current.points.size() >= 2)
+                out.emplace_back(std::move(current));
+            current = Polyline();
+            current.points.push_back(pts[i]);
+            has_prev = false;
+            continue;
+        }
+        current.points.push_back(pts[i]);
+        prev_dx  = nx;
+        prev_dy  = ny;
+        has_prev = true;
+    }
+    if (current.points.size() >= 2)
+        out.emplace_back(std::move(current));
+    if (out.empty() && src.is_valid())
+        out.emplace_back(src);
+}
+
+// Sibling of split_extrusion_collection_for_pointillism_paths for within-layer
+// top-surface mixing: pieces are whole straight infill lines (split at direction
+// changes) instead of fixed-length segments, assigned round-robin through the
+// weighted component sequence. Output buckets, the inset_idx marker convention
+// and the stats structure are identical so the island routing code is shared.
+static bool split_extrusion_collection_for_top_surface_lines(
+    const ExtrusionEntityCollection&                         source,
+    const std::vector<unsigned int>&                         sequence,
+    size_t                                                   num_physical,
+    size_t                                                   sequence_phase,
+    std::vector<std::unique_ptr<ExtrusionEntityCollection>>& out_by_extruder,
+    PointillismPathSplitStats&                               out_stats)
+{
+    out_by_extruder.clear();
+    out_by_extruder.resize(num_physical);
+    out_stats = {};
+
+    if (source.entities.empty() || sequence.empty() || num_physical == 0)
+        return false;
+
+    unsigned int fallback_extruder = 0;
+    for (const unsigned int id : sequence) {
+        if (id >= 1 && id <= num_physical) {
+            fallback_extruder = id;
+            break;
+        }
+    }
+    if (fallback_extruder == 0)
+        return false;
+
+    size_t sequence_idx = sequence_phase % sequence.size();
+    auto append_piece = [&](unsigned int extruder_id, const ExtrusionPath& src_path, Polyline& piece) {
+        if (!piece.is_valid())
+            return;
+        if (extruder_id == 0 || extruder_id > num_physical)
+            extruder_id = fallback_extruder;
+        std::unique_ptr<ExtrusionEntityCollection>& dst = out_by_extruder[extruder_id - 1];
+        if (!dst) {
+            dst = std::make_unique<ExtrusionEntityCollection>();
+            dst->no_sort = source.no_sort;
+        }
+        ExtrusionPath out_path(piece, src_path);
+        out_path.inset_idx = k_pointillism_path_inset_marker;
+        dst->append(std::move(out_path));
+        ++out_stats.segment_count;
+    };
+
+    ExtrusionEntityCollection flattened = source.flatten(false);
+    for (const ExtrusionEntity* entity : flattened.entities) {
+        auto split_one_path = [&](const ExtrusionPath& path) {
+            Polylines pieces;
+            split_polyline_at_direction_changes_for_top_surface(path.polyline, pieces);
+            for (Polyline& piece : pieces) {
+                const unsigned int extruder_id = sequence[sequence_idx % sequence.size()];
                 append_piece(extruder_id, path, piece);
                 ++sequence_idx;
             }
@@ -4994,6 +5156,10 @@ LayerResult GCode::process_layer(const Print& print,
     size_t pointillism_path_split_entities  = 0;
     size_t pointillism_path_split_segments  = 0;
     size_t pointillism_path_split_fallbacks = 0;
+    std::map<unsigned int, std::vector<unsigned int>> top_surface_mix_sequence_cache;
+    size_t top_surface_mix_split_entities  = 0;
+    size_t top_surface_mix_split_segments  = 0;
+    size_t top_surface_mix_split_fallbacks = 0;
 
     auto configured_filament_id_1based = [&layer_tools](const GCode::ObjectByExtruder::Island::Region::Type entity_type,
                                                         const ExtrusionEntityCollection&                    entities,
@@ -5057,6 +5223,25 @@ LayerResult GCode::process_layer(const Print& print,
         }
 
         auto inserted = pointillism_sequence_cache.emplace(filament_id_1based, std::move(sequence));
+        return inserted.first->second.empty() ? nullptr : &inserted.first->second;
+    };
+    auto top_surface_mix_sequence_for_filament = [&](unsigned int filament_id_1based) -> const std::vector<unsigned int>* {
+        if (filament_id_1based == 0 || layer_tools.mixed_mgr == nullptr || layer_tools.num_physical == 0)
+            return nullptr;
+        auto cache_it = top_surface_mix_sequence_cache.find(filament_id_1based);
+        if (cache_it != top_surface_mix_sequence_cache.end())
+            return cache_it->second.empty() ? nullptr : &cache_it->second;
+
+        std::vector<unsigned int> sequence;
+        if (layer_tools.mixed_mgr->is_mixed(filament_id_1based, layer_tools.num_physical)) {
+            const MixedFilament* mixed_row = layer_tools.mixed_mgr->mixed_filament_from_id(filament_id_1based, layer_tools.num_physical);
+            if (mixed_row != nullptr)
+                sequence = top_surface_mix_sequence_for_row(*mixed_row, layer_tools.num_physical);
+            if (unique_extruder_count_for_gcode(sequence, layer_tools.num_physical) < 2)
+                sequence.clear();
+        }
+
+        auto inserted = top_surface_mix_sequence_cache.emplace(filament_id_1based, std::move(sequence));
         return inserted.first->second.empty() ? nullptr : &inserted.first->second;
     };
     auto grouped_manual_pattern_mixed_filament_id =
@@ -5618,6 +5803,56 @@ LayerResult GCode::process_layer(const Print& print,
                                 continue;
                             }
                             ++pointillism_path_split_fallbacks;
+                        }
+
+                        // Within-layer top-surface mixing: when the region's solid infill filament is an
+                        // enabled mix, split its top solid infill per straight line across the mix's
+                        // component tools and route each component's lines into that tool's island.
+                        // Strictly erTopSolidInfill — internal solid infill, ironing and all other roles
+                        // keep the single resolved component below.
+                        if (!is_anything_overridden &&
+                            entity_type == ObjectByExtruder::Island::Region::INFILL &&
+                            !filtered_extrusions->entities.empty() &&
+                            filtered_extrusions->entities.front()->role() == erTopSolidInfill) {
+                            const std::vector<unsigned int>* top_surface_mix_sequence =
+                                top_surface_mix_sequence_for_filament(configured_filament_id);
+                            if (top_surface_mix_sequence != nullptr) {
+                                std::vector<std::unique_ptr<ExtrusionEntityCollection>> split_by_extruder;
+                                PointillismPathSplitStats split_stats;
+                                const size_t sequence_phase =
+                                    size_t(std::max(0, layer_tools.layer_index)) % top_surface_mix_sequence->size();
+                                if (split_extrusion_collection_for_top_surface_lines(*filtered_extrusions,
+                                                                                     *top_surface_mix_sequence,
+                                                                                     layer_tools.num_physical,
+                                                                                     sequence_phase,
+                                                                                     split_by_extruder,
+                                                                                     split_stats) &&
+                                    split_stats.bucket_count >= 2) {
+                                    ++top_surface_mix_split_entities;
+                                    top_surface_mix_split_segments += split_stats.segment_count;
+                                    for (size_t extruder_idx = 0; extruder_idx < split_by_extruder.size(); ++extruder_idx) {
+                                        std::unique_ptr<ExtrusionEntityCollection>& split_collection = split_by_extruder[extruder_idx];
+                                        if (!split_collection || split_collection->entities.empty())
+                                            continue;
+                                        const ExtrusionEntityCollection* split_ptr = split_collection.get();
+                                        local_z_clipped_collections.emplace_back(std::move(split_collection));
+                                        std::vector<ObjectByExtruder::Island>& islands =
+                                            object_islands_by_extruder(by_extruder, unsigned(extruder_idx), layer_to_print_idx, layers.size(), n_slices + 1);
+                                        for (size_t i = 0; i <= n_slices; ++i) {
+                                            const bool   last       = i == n_slices;
+                                            const size_t island_idx = last ? n_slices : slices_test_order[i];
+                                            if (last || entity_matches_surface(island_idx, *split_ptr)) {
+                                                if (islands[island_idx].by_region.empty())
+                                                    islands[island_idx].by_region.assign(print.num_print_regions(), ObjectByExtruder::Island::Region());
+                                                islands[island_idx].by_region[region.print_region_id()].append(entity_type, split_ptr, nullptr);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
+                                ++top_surface_mix_split_fallbacks;
+                            }
                         }
 
                         // This extrusion is part of certain Region, which tells us which extruder should be used for it:
@@ -6572,6 +6807,15 @@ LayerResult GCode::process_layer(const Print& print,
                                    << " segment_len_mm=" << pointillism_segment_len_mm
                                    << " line_gap_mm=" << pointillism_line_gap_mm
                                    << " split_fallbacks=" << pointillism_path_split_fallbacks;
+    }
+
+    if (top_surface_mix_split_entities > 0 || top_surface_mix_split_fallbacks > 0) {
+        BOOST_LOG_TRIVIAL(debug) << "Top-surface mix line-domain split"
+                                 << " layer_id=" << layer.id()
+                                 << " print_z=" << print_z
+                                 << " entities=" << top_surface_mix_split_entities
+                                 << " segments=" << top_surface_mix_split_segments
+                                 << " split_fallbacks=" << top_surface_mix_split_fallbacks;
     }
 
     result.gcode                = std::move(gcode);

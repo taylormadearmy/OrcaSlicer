@@ -117,6 +117,42 @@ unsigned int infill_filament_id_1based(const LayerTools &layer_tools, const Prin
     return is_solid_infill(role) ? region.config().solid_infill_filament.value : sparse_infill_filament_id_1based(layer_tools, region);
 }
 
+// Enumerate the unique physical component tools (1-based) of an enabled mix row for
+// within-layer top-surface mixing. GCode splits the top solid infill of a mix region
+// per-line across these tools, so every component must be planned here — an
+// unplanned tool in by_extruder would desync the wipe tower (append_tcr assert).
+// May over-register relative to the GCode-time weighted sequence (e.g. a zero-weight
+// gradient component); that is benign — the wipe tower just plans a purge-only visit.
+std::vector<unsigned int> top_surface_mix_component_tools(const MixedFilamentManager *mixed_mgr,
+                                                          size_t                      num_physical,
+                                                          unsigned int                filament_id_1based)
+{
+    std::vector<unsigned int> tools;
+    if (!(mixed_mgr && num_physical > 0 && mixed_mgr->is_mixed(filament_id_1based, num_physical)))
+        return tools;
+    const MixedFilament *mixed_row = mixed_mgr->mixed_filament_from_id(filament_id_1based, num_physical);
+    if (mixed_row == nullptr || !mixed_row->enabled)
+        return tools;
+
+    std::vector<unsigned int> ids =
+        MixedFilamentManager::decode_gradient_component_ids(mixed_row->gradient_component_ids, num_physical);
+    if (ids.size() < 2) {
+        ids.clear();
+        if (mixed_row->component_a >= 1 && mixed_row->component_a <= num_physical &&
+            mixed_row->component_b >= 1 && mixed_row->component_b <= num_physical &&
+            mixed_row->component_a != mixed_row->component_b) {
+            ids.emplace_back(mixed_row->component_a);
+            ids.emplace_back(mixed_row->component_b);
+        }
+    }
+    for (const unsigned int id : ids)
+        if (id >= 1 && id <= num_physical)
+            append_unique_preserve_order(tools, id);
+    if (tools.size() < 2)
+        tools.clear();
+    return tools;
+}
+
 unsigned int grouped_manual_pattern_mixed_filament_id_for_layer(const LayerTools& layer_tools,
                                                                 unsigned int      configured_filament_id_1based)
 {
@@ -774,6 +810,7 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
 
             bool has_sparse_infill = false;
             bool has_solid_infill  = false;
+            bool has_top_solid_infill = false;
             bool something_nonoverriddable = false;
             for (const ExtrusionEntity *ee : layerm->fills.entities) {
                 // fill represents infill extrusions of a single island.
@@ -781,8 +818,11 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                 ExtrusionRole role = fill->entities.empty() ? erNone : fill->entities.front()->role();
                 if (internal_solid_infill_uses_sparse_filament(region, role))
                     has_sparse_infill = true;
-                else if (is_solid_infill(role))
+                else if (is_solid_infill(role)) {
                     has_solid_infill = true;
+                    if (role == erTopSolidInfill)
+                        has_top_solid_infill = true;
+                }
                 else if (role != erNone)
                     has_sparse_infill = true;
 
@@ -796,6 +836,15 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
             	if (extruder_override == 0) {
 	                if (has_solid_infill) {
 		                    layer_tools.extruders.emplace_back(layer_tools.solid_infill_filament(region) + 1);
+		                    // Within-layer top-surface mixing: when this layer has top solid infill and
+		                    // the region's raw solid infill filament is an enabled mix, GCode splits the
+		                    // top surface lines across all mix component tools — register them all
+		                    // (1-based) so the wipe tower plans every component's visit. Dedup below.
+		                    if (has_top_solid_infill) {
+		                        for (const unsigned int component_tool : top_surface_mix_component_tools(
+		                                 m_mixed_mgr, m_num_physical, unsigned(region.config().solid_infill_filament.value)))
+		                            layer_tools.extruders.emplace_back(component_tool);
+		                    }
 	                }
 	                if (has_sparse_infill) {
 		                    layer_tools.extruders.emplace_back(layer_tools.sparse_infill_filament(region) + 1);
