@@ -5811,11 +5811,24 @@ LayerResult GCode::process_layer(const Print& print,
                         // Strictly erTopSolidInfill — internal solid infill, ironing and all other roles
                         // keep the single resolved component below.
                         if (!is_anything_overridden &&
+                            layer_tools.extruder_override == 0 &&
                             entity_type == ObjectByExtruder::Island::Region::INFILL &&
                             !filtered_extrusions->entities.empty() &&
                             filtered_extrusions->entities.front()->role() == erTopSolidInfill) {
                             const std::vector<unsigned int>* top_surface_mix_sequence =
                                 top_surface_mix_sequence_for_filament(configured_filament_id);
+                            // Invariant: never route to a tool the wipe tower didn't plan. The sequence holds
+                            // 1-based component tools; layer_tools.extruders is zero-based after
+                            // ToolOrdering::reorder_extruders, so compare with (tool - 1).
+                            if (top_surface_mix_sequence != nullptr) {
+                                for (const unsigned int sequence_tool : *top_surface_mix_sequence)
+                                    if (sequence_tool < 1 || sequence_tool > layer_tools.num_physical ||
+                                        !layer_tools.has_extruder(sequence_tool - 1)) {
+                                        ++top_surface_mix_split_fallbacks;
+                                        top_surface_mix_sequence = nullptr;
+                                        break;
+                                    }
+                            }
                             if (top_surface_mix_sequence != nullptr) {
                                 std::vector<std::unique_ptr<ExtrusionEntityCollection>> split_by_extruder;
                                 PointillismPathSplitStats split_stats;
