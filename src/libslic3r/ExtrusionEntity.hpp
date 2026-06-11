@@ -39,6 +39,9 @@ enum ExtrusionRole : uint8_t {
     erCustom,
     // Extrusion role for a collection with multiple extrusion roles.
     erMixed,
+    // NEOTKO_COLORMIX_TAG: penultimate-top surface infill role (appended to keep
+    // all existing ordinals stable). Used by SurfaceColorMix for penu-surface blending.
+    erPenultimateInfill,
     erCount
 };
 

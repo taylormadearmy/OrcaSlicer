@@ -6143,6 +6143,292 @@ void PrintConfigDef::init_fff_params()
                      "Otherwise, the rectilinear pattern will be used by default.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(true));
+
+    // NEOTKO_COLORMIX_TAG_START — Surface ColorMix
+    // Ported from OrcaFS-NeotkoCM @ v1.9 (Neotko / ratdoux FullSpectrum / Snapmaker).
+    // See docs/superpowers/exploration/2026-06-11-colormix-port-recon.md
+    def = this->add("interlayer_colormix_enabled", coBool);
+    def->label = L("Enable Surface ColorMix");
+    def->category = L("Quality");
+    def->tooltip = L("Distributes top and/or penultimate surface lines across multiple extruders "
+                     "to create a mixed-color effect. Requires a multi-material setup (2-4 extruders).");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("interlayer_colormix_surface", coInt);
+    def->label = L("Surface effects");
+    def->category = L("Quality");
+    def->tooltip = L("0 = Both (top + penultimate layers)\n1 = Top surface only\n2 = Penultimate layers only");
+    def->min = 0;
+    def->max = 2;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("surface_color_mix_lane_mode", coInt);
+    def->label = L("Line distribution mode");
+    def->category = L("Quality");
+    def->tooltip = L("How pattern slots are mapped to extrusion lines.\n"
+                     "0 = Default\n1 = GeoSort\n2 = LaneQuant\n3 = DirCluster");
+    def->min = 0;
+    def->max = 3;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("interlayer_colormix_tool_a", coInt);
+    def->label = L("First tool (A)");
+    def->category = L("Quality");
+    def->tooltip = L("First extruder in the mixing cycle (T0-T3, 0-based).");
+    def->min = 0;
+    def->max = 3;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("interlayer_colormix_tool_b", coInt);
+    def->label = L("Second tool (B)");
+    def->category = L("Quality");
+    def->tooltip = L("Second extruder in the mixing cycle (T0-T3).");
+    def->min = 0;
+    def->max = 3;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("interlayer_colormix_tool_c", coInt);
+    def->label = L("Third tool (C, -1 = off)");
+    def->category = L("Quality");
+    def->tooltip = L("Third extruder. Set to -1 to use only two tools.");
+    def->min = -1;
+    def->max = 3;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+
+    def = this->add("interlayer_colormix_tool_d", coInt);
+    def->label = L("Fourth tool (D, -1 = off)");
+    def->category = L("Quality");
+    def->tooltip = L("Fourth extruder. Set to -1 to use only two or three tools.");
+    def->min = -1;
+    def->max = 3;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+
+    def = this->add("interlayer_colormix_min_length", coFloat);
+    def->label = L("Minimum line length (ColorMix)");
+    def->category = L("Quality");
+    def->tooltip = L("ColorMix skips lines shorter than this value.");
+    def->sidetext = "mm";
+    def->min = 0;
+    def->max = 50.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("interlayer_colormix_pattern_top", coString);
+    def->label = L("Top surface pattern");
+    def->category = L("Quality");
+    def->tooltip = L("Tool sequence for top surface lines (mode 0). Digits 1-4.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionString("12"));
+
+    def = this->add("interlayer_colormix_pattern_penultimate", coString);
+    def->label = L("Penultimate layer pattern");
+    def->category = L("Quality");
+    def->tooltip = L("Tool sequence for penultimate layer lines (mode 0).");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionString("12"));
+
+    def = this->add("interlayer_colormix_mode", coInt);
+    def->label = L("Pattern mode");
+    def->category = L("Quality");
+    def->tooltip = L("0=Pattern string, 1=Linear 2-color, 2=Linear 3-color, 3=Custom bands.");
+    def->min = 0;
+    def->max = 3;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("interlayer_colormix_pct_a", coInt);
+    def->label = L("Tool A percent");
+    def->category = L("Quality");
+    def->tooltip = L("Percent of lines assigned to Tool A (0-100).");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(50));
+
+    def = this->add("interlayer_colormix_pct_b", coInt);
+    def->label = L("Tool B percent (Linear 3-color)");
+    def->category = L("Quality");
+    def->tooltip = L("Percent of lines assigned to Tool B in Linear 3-color mode.");
+    def->sidetext = "%";
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(33));
+
+    def = this->add("interlayer_colormix_easing", coInt);
+    def->label = L("Gradient easing");
+    def->category = L("Quality");
+    def->tooltip = L("0=Linear, 1=Ease-In, 2=Ease-Out, 3=Ease-In-Out, 4=Gamma, 5=Hard band.");
+    def->min = 0;
+    def->max = 5;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("interlayer_colormix_gamma", coFloat);
+    def->label = L("Gradient gamma");
+    def->category = L("Quality");
+    def->tooltip = L("Gamma exponent for easing=4. 1.0=Linear.");
+    def->min = 0.1;
+    def->max = 10.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1.0));
+
+    def = this->add("interlayer_colormix_invert", coBool);
+    def->label = L("Invert gradient direction");
+    def->category = L("Quality");
+    def->tooltip = L("Reverses the generated tool sequence.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("interlayer_colormix_overlap", coFloat);
+    def->label = L("Color overlap");
+    def->category = L("Quality");
+    def->tooltip = L("How much each colour bleeds into neighbour zones (0.0-1.0).");
+    def->min = 0.0;
+    def->max = 1.0;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(0.6));
+
+    def = this->add("interlayer_colormix_min_surface_lines", coInt);
+    def->label = L("Min surface lines");
+    def->category = L("Quality");
+    def->tooltip = L("Surfaces with fewer lines fall back to single tool.");
+    def->min = 0;
+    def->max = 100;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(3));
+
+    def = this->add("interlayer_colormix_repetitions", coInt);
+    def->label = L("Gradient repetitions");
+    def->category = L("Quality");
+    def->tooltip = L("How many times the gradient repeats across the surface.");
+    def->min = 1;
+    def->max = 50;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(1));
+
+    def = this->add("interlayer_colormix_band_count_a", coInt);
+    def->label = L("Custom band — count A");
+    def->category = L("Quality");
+    def->tooltip = L("Lines assigned to Tool A in custom-bands cycle.");
+    def->min = 0;
+    def->max = 200;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(10));
+
+    def = this->add("interlayer_colormix_band_count_b", coInt);
+    def->label = L("Custom band — count B");
+    def->category = L("Quality");
+    def->tooltip = L("Lines assigned to Tool B in custom-bands cycle.");
+    def->min = 0;
+    def->max = 200;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(10));
+
+    def = this->add("interlayer_colormix_band_count_c", coInt);
+    def->label = L("Custom band — count C");
+    def->category = L("Quality");
+    def->tooltip = L("Lines assigned to Tool C in custom-bands cycle.");
+    def->min = 0;
+    def->max = 200;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("interlayer_colormix_band_count_d", coInt);
+    def->label = L("Custom band — count D");
+    def->category = L("Quality");
+    def->tooltip = L("Lines assigned to Tool D in custom-bands cycle.");
+    def->min = 0;
+    def->max = 200;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    // Penultimate-surface mirror keys
+    {
+        auto add_penu_int = [this](const char* k, int def_v, int mn, int mx,
+                                    const char* lbl, const char* tip) {
+            ConfigOptionDef* d = this->add(k, coInt);
+            d->label = L(lbl); d->category = L("Quality"); d->tooltip = L(tip);
+            d->min = mn; d->max = mx; d->mode = comAdvanced;
+            d->set_default_value(new ConfigOptionInt(def_v));
+        };
+        auto add_penu_float = [this](const char* k, double def_v, double mn, double mx,
+                                      const char* lbl, const char* tip) {
+            ConfigOptionDef* d = this->add(k, coFloat);
+            d->label = L(lbl); d->category = L("Quality"); d->tooltip = L(tip);
+            d->min = mn; d->max = mx; d->mode = comAdvanced;
+            d->set_default_value(new ConfigOptionFloat(def_v));
+        };
+        auto add_penu_bool = [this](const char* k, bool def_v,
+                                     const char* lbl, const char* tip) {
+            ConfigOptionDef* d = this->add(k, coBool);
+            d->label = L(lbl); d->category = L("Quality"); d->tooltip = L(tip);
+            d->mode = comAdvanced;
+            d->set_default_value(new ConfigOptionBool(def_v));
+        };
+        add_penu_int  ("interlayer_colormix_penu_mode",          0,  0,   3, "Pattern mode (Penultimate)", "Penultimate variant of Pattern mode.");
+        add_penu_int  ("interlayer_colormix_penu_pct_a",         50, 0, 100, "Tool A percent (Penultimate)", "Penultimate variant of Tool A percent.");
+        add_penu_int  ("interlayer_colormix_penu_pct_b",         33, 0, 100, "Tool B percent (Penultimate)", "Penultimate variant of Tool B percent.");
+        add_penu_int  ("interlayer_colormix_penu_easing",        0,  0,   5, "Gradient easing (Penultimate)", "Penultimate variant of easing.");
+        add_penu_float("interlayer_colormix_penu_gamma",         1.0, 0.1, 10.0, "Gradient gamma (Penultimate)", "Penultimate variant of gamma.");
+        add_penu_int  ("interlayer_colormix_penu_min_surface_lines", 3, 0, 100, "Min surface lines (Penultimate)", "Penultimate variant of min-lines fallback.");
+        add_penu_float("interlayer_colormix_penu_overlap",       0.6, 0.0, 1.0, "Color overlap (Penultimate)", "Penultimate variant of colour overlap.");
+        add_penu_bool ("interlayer_colormix_penu_invert",        false, "Invert gradient (Penultimate)", "Penultimate variant of invert flag.");
+        add_penu_int  ("interlayer_colormix_penu_repetitions",   1, 1, 50, "Gradient repetitions (Penultimate)", "Penultimate variant of repetitions.");
+        add_penu_int  ("interlayer_colormix_penu_band_count_a",  10, 0, 200, "Custom band A (Penultimate)", "Penultimate variant of band A count.");
+        add_penu_int  ("interlayer_colormix_penu_band_count_b",  10, 0, 200, "Custom band B (Penultimate)", "Penultimate variant of band B count.");
+        add_penu_int  ("interlayer_colormix_penu_band_count_c",  0, 0, 200, "Custom band C (Penultimate)", "Penultimate variant of band C count.");
+        add_penu_int  ("interlayer_colormix_penu_band_count_d",  0, 0, 200, "Custom band D (Penultimate)", "Penultimate variant of band D count.");
+        add_penu_int  ("interlayer_colormix_penu_tool_a",        0, -1, 3, "First tool A (Penultimate)", "Penultimate variant of tool A.");
+        add_penu_int  ("interlayer_colormix_penu_tool_b",        1, -1, 3, "Second tool B (Penultimate)", "Penultimate variant of tool B.");
+        add_penu_int  ("interlayer_colormix_penu_tool_c",        2, -1, 3, "Third tool C (Penultimate)", "Penultimate variant of tool C.");
+        add_penu_int  ("interlayer_colormix_penu_tool_d",        3, -1, 3, "Fourth tool D (Penultimate)", "Penultimate variant of tool D.");
+        add_penu_int  ("interlayer_colormix_penu_angle",        -1, -1, 359, "Infill angle (Penultimate)", "Penultimate variant of infill angle override.");
+    }
+
+    def = this->add("interlayer_colormix_top_zone", coInt);
+    def->label = L("Top surface zone");
+    def->category = L("Quality");
+    def->tooltip = L("0=All top surfaces, 1=Topmost only.");
+    def->min = 0; def->max = 1; def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("interlayer_colormix_penu_zone", coInt);
+    def->label = L("Penultimate surface zone");
+    def->category = L("Quality");
+    def->tooltip = L("0=All penultimate surfaces, 1=Topmost penultimate only.");
+    def->min = 0; def->max = 1; def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("interlayer_colormix_filament_filter", coInt);
+    def->label = L("Filament filter");
+    def->category = L("Quality");
+    def->tooltip = L("0=all filaments; N=apply only when solid-infill extruder == N.");
+    def->min = 0; def->max = 16; def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("interlayer_colormix_use_virtual", coBool);
+    def->label = L("Use virtual (mixed) filaments");
+    def->category = L("Quality");
+    def->tooltip = L("Enables pattern digits 5-9 for Mixed Filament virtual colors.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(true));
+
+    def = this->add("interlayer_colormix_angle", coInt);
+    def->label = L("Infill angle override");
+    def->category = L("Quality");
+    def->tooltip = L("-1=standard, 0-359=override angle.");
+    def->min = -1; def->max = 359; def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(-1));
+    // NEOTKO_COLORMIX_TAG_END
 }
 
 void PrintConfigDef::init_extruder_option_keys()

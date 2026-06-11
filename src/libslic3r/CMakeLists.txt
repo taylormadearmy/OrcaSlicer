@@ -420,6 +420,15 @@ set(lisbslic3r_sources
     SurfaceCollection.hpp
     Surface.cpp
     Surface.hpp
+    SurfaceColorMix.cpp
+    SurfaceColorMix.hpp
+    SurfaceEffectProfile.cpp
+    SurfaceEffectProfile.hpp
+    MixedFilament.cpp
+    MixedFilament.hpp
+    filament_mixer.cpp
+    filament_mixer.h
+    filament_mixer_model.h
     SurfaceMesh.hpp
     SVG.cpp
     SVG.hpp
