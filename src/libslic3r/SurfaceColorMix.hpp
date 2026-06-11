@@ -97,6 +97,16 @@ struct ColorMixOption {
 // Bit 1: at least one fill could not be split (monotonic pattern — not splittable).
 static constexpr int COLORMIX_FLAG_MODIFIED      = 1;
 static constexpr int COLORMIX_FLAG_UNSPLITTABLE  = 2;
+
+// NEOTKO_COLORMIX_TAG — surface-filter mode constants. Mirror the
+// `interlayer_colormix_surface` ConfigOptionInt value range documented in
+// PrintConfig.cpp (0=Both, 1=Top only, 2=Penultimate only). Consulted by
+// SurfaceColorMix::should_process_role.
+enum ColormixSurface : int {
+    kColormixSurface_Both        = 0,
+    kColormixSurface_Top         = 1,
+    kColormixSurface_Penultimate = 2,
+};
 // NEOTKO_COLORMIX_TAG_END
 
 class SurfaceColorMix {
@@ -784,6 +794,19 @@ struct PathBlendDispatcherRuntime {
 // exposing `.pl` (Polyline) and `.width` (float).  See PrintConfig.hpp for
 // the kLaneMode_* constants and full mode description.
 // ===========================================================================
+// NEOTKO_COLORMIX_TAG — s58 lane-distribution mode constants. These mirror the
+// `surface_color_mix_lane_mode` ConfigOptionInt value range documented in
+// PrintConfig.cpp (0=Default, 1=GeoSort, 2=LaneQuant, 3=DirCluster). Defined here
+// (the only translation unit that consults them, via the header-inline
+// compute_slot_per_line template) so callers in SurfaceColorMix.cpp and GCode.cpp
+// resolve the same symbolic names.
+enum LaneMode : int {
+    kLaneMode_Default   = 0,
+    kLaneMode_GeoSort   = 1,
+    kLaneMode_LaneQuant = 2,
+    kLaneMode_DirCluster = 3,
+};
+
 struct LaneVec2 { double x = 0.0, y = 0.0; };
 
 inline LaneVec2 lane_centroid(const Polyline& pl) {

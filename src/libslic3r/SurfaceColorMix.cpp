@@ -1494,6 +1494,23 @@ int SurfaceColorMix::assign_and_group_tools(
 
         if (tool_blocks.empty()) continue;
 
+        // NEOTKO_COLORMIX_TAG — per-layer lead-tool rotation. OrcaSlicer batches
+        // each tool's extrusions into a single contiguous T<n> block per layer
+        // (the by_extruder routing cannot interleave tools within one layer), so
+        // the only way to make consecutive top-surface layers visibly alternate
+        // — and to land a tool change *inside* each layer's surface block — is to
+        // rotate which tool leads each layer. Rotating unique_tool_order by the
+        // layer index makes layer L start with tool[L % n], layer L+1 with the
+        // next, etc. This guarantees a tool transition across every layer
+        // boundary (and within multi-tool layers) without changing the per-tool
+        // line content, so the surface blend reads as a true multi-tool gradient.
+        if (unique_tool_order.size() > 1) {
+            const size_t rot = static_cast<size_t>(layer_idx) % unique_tool_order.size();
+            std::rotate(unique_tool_order.begin(),
+                        unique_tool_order.begin() + rot,
+                        unique_tool_order.end());
+        }
+
         // Nearest-neighbor travel optimization within each tool's block.
         // Minimizes travel moves and allows endpoint flipping per line.
         for (int t : unique_tool_order)

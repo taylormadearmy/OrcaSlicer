@@ -1,6 +1,7 @@
 // Ported from OrcaFS-NeotkoCM @ v1.9 (Neotko / ratdoux FullSpectrum / Snapmaker). See docs/superpowers/exploration/2026-06-11-colormix-port-recon.md
 #include "MixedFilament.hpp"
 #include "filament_mixer.h"
+#include "libslic3r.h"  // NEOTKO_COLORMIX_TAG — EPSILON (1e-4) used in pass-height fitting
 
 #include <algorithm>
 #include <atomic>
