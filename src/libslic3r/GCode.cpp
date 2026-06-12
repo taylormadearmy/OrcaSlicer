@@ -4581,20 +4581,35 @@ static void split_top_surface_line_proportional(const Polyline&                 
 }
 
 // DITHER mode: chop one straight top-surface line into fixed-length dashes and pick
-// each dash's component with an ordered 4x4 Bayer halftone sampled at the dash
-// midpoint on a cell grid of cell_size. Weights become dot density; the pattern is
-// purely position-based, so it is deterministic and stable across re-slices (no RNG).
-// Dashes shorter than min_piece_len merge into the preceding dash.
+// each dash's component with an ordered 4x4 Bayer halftone indexed ORDINALLY:
+// row = line_index & 3 (the per-collection brick counter shared with proportional
+// mode), column = dash index along the line & 3 (resets per line). The cumulative-
+// weight interval mapping (top_surface_mix_component_at_fraction) is unchanged, so
+// weights still become dot density. Deterministic and stable across re-slices (no
+// RNG), and geometry-scale-independent.
+//
+// Spec amendment: ordinal Bayer indexing replaces the original spatial-cell lookup
+// (midpoint quantized to cells of 2x line width). Coarse spatial cells go blocky
+// once the cell size is >= the line pitch: whole lines — and often ADJACENT lines —
+// land on one tool, monotonic fill then connects adjacent same-tool lines into a
+// single run, and the run count drops BELOW the per-line-alternating stripes
+// control. Ordinal indexing guarantees high-frequency alternation (a 50/50 mix
+// yields a dash checkerboard) regardless of feature scale.
+//
+// Dashes shorter than min_piece_len merge into the preceding dash; a merged dash
+// keeps the ordinal index of its FIRST constituent dash (chosen because fixed-length
+// chopping only ever leaves the trailing dash short, so the merged dash is mostly
+// the first constituent; any consistent choice would do).
 static void split_top_surface_line_dither(const Polyline&                                 line,
                                           const std::vector<TopSurfaceMixComponentShare>& components,
                                           const double                                    dash_len,
-                                          const double                                    cell_size,
+                                          const size_t                                    line_index,
                                           const double                                    min_piece_len,
                                           Polylines&                                      out_pieces,
                                           std::vector<unsigned int>&                      out_tools)
 {
     if (!line.is_valid() || line.points.size() < 2 || components.size() < 2 ||
-        dash_len <= EPSILON || cell_size <= EPSILON)
+        dash_len <= EPSILON)
         return;
 
     Polylines dashes;
@@ -4603,31 +4618,31 @@ static void split_top_surface_line_dither(const Polyline&                       
     // Sliver merge: a trailing dash shorter than min_piece_len joins the previous one
     // (fixed-length chopping only ever leaves the last dash short). Consecutive dashes
     // share their split point, so skip the duplicated first point when concatenating.
-    Polylines merged;
+    // first_dash_idx tracks each merged dash's first constituent's ordinal index.
+    Polylines           merged;
+    std::vector<size_t> first_dash_idx;
     merged.reserve(dashes.size());
+    first_dash_idx.reserve(dashes.size());
+    size_t src_idx = 0;
     for (Polyline& dash : dashes) {
-        if (!dash.is_valid() || dash.points.size() < 2)
+        if (!dash.is_valid() || dash.points.size() < 2) {
+            ++src_idx;
             continue;
+        }
         if (!merged.empty() && dash.length() < min_piece_len) {
             Polyline& prev = merged.back();
             prev.points.insert(prev.points.end(), dash.points.begin() + 1, dash.points.end());
         } else {
             merged.emplace_back(std::move(dash));
+            first_dash_idx.emplace_back(src_idx);
         }
+        ++src_idx;
     }
 
     static const int k_bayer4[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
-    for (Polyline& dash : merged) {
-        // Dashes are straight runs (post direction-change splitting), so the endpoint
-        // average is the midpoint.
-        const Point& a     = dash.points.front();
-        const Point& b     = dash.points.back();
-        const double mid_x = 0.5 * (double(a.x()) + double(b.x()));
-        const double mid_y = 0.5 * (double(a.y()) + double(b.y()));
-        const int    bx    = int(std::floor(mid_x / cell_size)) & 3;
-        const int    by    = int(std::floor(mid_y / cell_size)) & 3;
-        const double threshold = (double(k_bayer4[by][bx]) + 0.5) / 16.0; // [0, 1)
-        out_pieces.emplace_back(std::move(dash));
+    for (size_t i = 0; i < merged.size(); ++i) {
+        const double threshold = (double(k_bayer4[line_index & 3][first_dash_idx[i] & 3]) + 0.5) / 16.0; // [0, 1)
+        out_pieces.emplace_back(std::move(merged[i]));
         out_tools.emplace_back(top_surface_mix_component_at_fraction(components, threshold));
     }
 }
@@ -4667,8 +4682,9 @@ static bool split_extrusion_collection_for_top_surface_proportional(
 }
 
 // DITHER collection splitter: direction-change splitting first, then fixed-length
-// dashes assigned by the Bayer halftone. Cell grid is 2x the line width; dash length
-// is the engine constant k_dither_dash_len (not user-exposed in v1).
+// dashes assigned by the ordinal Bayer halftone (line_index row, dash-index column;
+// see split_top_surface_line_dither). Dash length is the engine constant
+// k_dither_dash_len (not user-exposed in v1).
 static bool split_extrusion_collection_for_top_surface_dither(
     const ExtrusionEntityCollection&                         source,
     const std::vector<unsigned int>&                         sequence,
@@ -4678,16 +4694,16 @@ static bool split_extrusion_collection_for_top_surface_dither(
     PointillismPathSplitStats&                               out_stats)
 {
     // const double, NOT constexpr — SCALING_FACTOR is runtime.
-    const double k_dither_dash_len = scaled<double>(3.0);
+    const double k_dither_dash_len = scaled<double>(1.0);
+    size_t line_index = 0; // persists across paths so the Bayer row keeps cycling
     return split_extrusion_collection_with_polyline_splitter(
         source, sequence, num_physical, /*sequence_phase=*/0,
-        [&components, k_dither_dash_len](const ExtrusionPath& path, Polylines& out, std::vector<unsigned int>& out_tools) {
+        [&components, k_dither_dash_len, &line_index](const ExtrusionPath& path, Polylines& out, std::vector<unsigned int>& out_tools) {
             const double min_piece_len = top_surface_mix_min_piece_len_scaled(path);
-            const double cell_size     = min_piece_len; // 2x line width
             Polylines lines;
             split_polyline_at_direction_changes_for_top_surface(path.polyline, lines);
             for (const Polyline& line : lines)
-                split_top_surface_line_dither(line, components, k_dither_dash_len, cell_size, min_piece_len, out, out_tools);
+                split_top_surface_line_dither(line, components, k_dither_dash_len, line_index++, min_piece_len, out, out_tools);
         },
         out_by_extruder, out_stats);
 }
