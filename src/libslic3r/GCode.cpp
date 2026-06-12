@@ -4694,7 +4694,7 @@ static bool split_extrusion_collection_for_top_surface_dither(
     PointillismPathSplitStats&                               out_stats)
 {
     // const double, NOT constexpr — SCALING_FACTOR is runtime.
-    const double k_dither_dash_len = scaled<double>(1.5);
+    const double k_dither_dash_len = scaled<double>(1.0);
     size_t line_index = 0; // persists across paths so the Bayer row keeps cycling
     return split_extrusion_collection_with_polyline_splitter(
         source, sequence, num_physical, /*sequence_phase=*/0,
