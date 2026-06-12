@@ -5453,6 +5453,7 @@ LayerResult GCode::process_layer(const Print& print,
     size_t pointillism_path_split_fallbacks = 0;
     std::map<unsigned int, std::vector<unsigned int>> top_surface_mix_sequence_cache;
     std::map<unsigned int, const MixedFilament*>      top_surface_mix_row_cache;
+    std::map<unsigned int, std::vector<TopSurfaceMixComponentShare>> top_surface_mix_components_cache;
     unsigned int top_surface_mix_modes_seen = 0; // bitmask: bit n set when mode n produced a split this layer
     size_t top_surface_mix_split_entities  = 0;
     size_t top_surface_mix_split_segments  = 0;
@@ -5556,6 +5557,25 @@ LayerResult GCode::process_layer(const Print& print,
             mixed_row = layer_tools.mixed_mgr->mixed_filament_from_id(filament_id_1based, layer_tools.num_physical);
         top_surface_mix_row_cache.emplace(filament_id_1based, mixed_row);
         return mixed_row;
+    };
+    // Sibling cache to top_surface_mix_row_for_filament: weighted component shares for
+    // the proportional/dither modes. top_surface_mix_components_for_row re-parses the
+    // row's gradient component/weight strings, so recomputing it per routing-branch
+    // entry in the per-layer hot loop is wasteful — cache by filament id like the
+    // sequence/row caches above. Empty vector caches a negative result.
+    auto top_surface_mix_components_for_filament =
+        [&](unsigned int filament_id_1based) -> const std::vector<TopSurfaceMixComponentShare>* {
+        if (filament_id_1based == 0 || layer_tools.mixed_mgr == nullptr || layer_tools.num_physical == 0)
+            return nullptr;
+        auto cache_it = top_surface_mix_components_cache.find(filament_id_1based);
+        if (cache_it != top_surface_mix_components_cache.end())
+            return cache_it->second.empty() ? nullptr : &cache_it->second;
+        std::vector<TopSurfaceMixComponentShare> components;
+        const MixedFilament* mixed_row = top_surface_mix_row_for_filament(filament_id_1based);
+        if (mixed_row != nullptr)
+            components = top_surface_mix_components_for_row(*mixed_row, layer_tools.num_physical);
+        auto inserted = top_surface_mix_components_cache.emplace(filament_id_1based, std::move(components));
+        return inserted.first->second.empty() ? nullptr : &inserted.first->second;
     };
     auto grouped_manual_pattern_mixed_filament_id =
         [&layer_tools, &configured_filament_id_1based](const GCode::ObjectByExtruder::Island::Region::Type entity_type,
@@ -6191,25 +6211,27 @@ LayerResult GCode::process_layer(const Print& print,
                                     // a subset of the sequence's unique tools — already validated against the
                                     // planned tools by the gate above. The re-check below is defensive only:
                                     // the planned-tools invariant must hold for every mode.
-                                    std::vector<TopSurfaceMixComponentShare> top_surface_mix_components =
-                                        top_surface_mix_components_for_row(*top_surface_mix_row, layer_tools.num_physical);
-                                    for (const TopSurfaceMixComponentShare& component : top_surface_mix_components)
-                                        if (component.tool < 1 || component.tool > layer_tools.num_physical ||
-                                            !layer_tools.has_extruder(component.tool - 1)) {
-                                            top_surface_mix_components.clear();
-                                            break;
-                                        }
-                                    if (top_surface_mix_components.size() >= 2)
+                                    const std::vector<TopSurfaceMixComponentShare>* top_surface_mix_components =
+                                        top_surface_mix_components_for_filament(configured_filament_id);
+                                    bool top_surface_mix_components_valid = top_surface_mix_components != nullptr;
+                                    if (top_surface_mix_components_valid)
+                                        for (const TopSurfaceMixComponentShare& component : *top_surface_mix_components)
+                                            if (component.tool < 1 || component.tool > layer_tools.num_physical ||
+                                                !layer_tools.has_extruder(component.tool - 1)) {
+                                                top_surface_mix_components_valid = false;
+                                                break;
+                                            }
+                                    if (top_surface_mix_components_valid && top_surface_mix_components->size() >= 2)
                                         top_surface_split_ok = (top_surface_mix_mode == 1)
                                             ? split_extrusion_collection_for_top_surface_proportional(*filtered_extrusions,
                                                                                                       *top_surface_mix_sequence,
-                                                                                                      top_surface_mix_components,
+                                                                                                      *top_surface_mix_components,
                                                                                                       layer_tools.num_physical,
                                                                                                       split_by_extruder,
                                                                                                       split_stats)
                                             : split_extrusion_collection_for_top_surface_dither(*filtered_extrusions,
                                                                                                 *top_surface_mix_sequence,
-                                                                                                top_surface_mix_components,
+                                                                                                *top_surface_mix_components,
                                                                                                 layer_tools.num_physical,
                                                                                                 split_by_extruder,
                                                                                                 split_stats);
