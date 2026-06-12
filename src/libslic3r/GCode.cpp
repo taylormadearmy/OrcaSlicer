@@ -4324,7 +4324,7 @@ static void split_polyline_at_direction_changes_for_top_surface(const Polyline& 
     // Duplicate / jitter-point suppression: segments shorter than this carry no
     // reliable direction, so they must neither update the direction estimate nor
     // trigger spurious splits.
-    constexpr double k_min_direction_segment_len = scaled<double>(0.001); // 1 micron
+    const double k_min_direction_segment_len = scaled<double>(0.001); // 1 micron
     Polyline current;
     current.points.push_back(pts.front());
     double prev_dx  = 0.;
