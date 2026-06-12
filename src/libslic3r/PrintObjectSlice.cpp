@@ -4317,21 +4317,16 @@ static inline void apply_mm_segmentation(PrintObject &print_object, std::vector<
                             collapse_this_channel = false;
                         if (mixed_row != nullptr && mixed_row->gradient_enabled && mixed_row->component_a != mixed_row->component_b)
                             collapse_this_channel = false;
-                        // B146: a painted mix region that requests a WITHIN-LAYER top-surface
-                        // treatment (proportional / dither / ironing-glaze) must keep its mix
-                        // filament id instead of collapsing to one physical tool per layer.
-                        // Collapsing makes region.config().solid_infill_filament a single physical
-                        // slot, so the engine never sees the region as a mix and the GCode
-                        // top-surface split + ToolOrdering component registration never engage
-                        // (they both gate on is_mixed(solid_infill_filament)). Keeping the mix id
-                        // routes the painted region down the exact same path the object/part
-                        // assignment path uses (where the volume's filament IS the mix id) — body
-                        // blend + within-layer top-surface split both fire. Pure stripes
-                        // (top_mix_mode == 0) keep the existing layer-cycling collapse, so the
-                        // same-layer-dots distribution is unchanged.
-                        if (mixed_row != nullptr && mixed_row->enabled &&
-                            (mixed_row->top_mix_mode == 1 || mixed_row->top_mix_mode == 2 ||
-                             mixed_row->ironing_glaze))
+                        // B147 (extends B146): keep the mix filament id for ANY enabled
+                        // painted mix. B146 correctly preserved the id for proportional/dither/
+                        // ironing-glaze but accidentally excluded STRIPES (top_mix_mode == 0)
+                        // and STRIPES + fine_top_lines — both still collapsed to one physical
+                        // tool per layer and silently skipped the within-layer top-surface split.
+                        // Any enabled mix needs the id preserved: without it,
+                        // is_mixed(solid_infill_filament) returns false so both the GCode
+                        // top-surface split (GCode.cpp) and the ToolOrdering component
+                        // registration (ToolOrdering.cpp) never engage.
+                        if (mixed_row != nullptr && mixed_row->enabled)
                             collapse_this_channel = false;
                     }
                     ExPolygons &state_masks = segmentation[layer_id][channel_idx];
