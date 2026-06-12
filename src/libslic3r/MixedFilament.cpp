@@ -386,7 +386,10 @@ static bool parse_row_definition(const std::string &row,
                                  bool              &gradient_enabled,
                                  float             &gradient_start,
                                  float             &gradient_end,
-                                 int               &cm_mode)
+                                 int               &cm_mode,
+                                 int               &top_mix_mode,
+                                 bool              &fine_top_lines,
+                                 bool              &ironing_glaze)
 {
     auto trim_copy = [](const std::string &s) {
         size_t lo = 0;
@@ -493,6 +496,9 @@ static bool parse_row_definition(const std::string &row,
     gradient_start = MixedFilament::k_default_gradient_dominant;
     gradient_end   = MixedFilament::k_default_gradient_minority;
     cm_mode        = -1;
+    top_mix_mode   = 0;
+    fine_top_lines = false;
+    ironing_glaze  = false;
 
     size_t token_idx = 5;
     if (tokens.size() >= 6) {
@@ -506,7 +512,10 @@ static bool parse_row_definition(const std::string &row,
             token_idx = 6;
         } else if (legacy.empty() || legacy[0] == 'g' || legacy[0] == 'G' ||
                    legacy[0] == 'm' || legacy[0] == 'M' ||
-                   legacy[0] == 'r' || legacy[0] == 'R') {
+                   legacy[0] == 'r' || legacy[0] == 'R' ||
+                   legacy[0] == 't' || legacy[0] == 'T' ||
+                   legacy[0] == 'f' || legacy[0] == 'F' ||
+                   legacy[0] == 'i' || legacy[0] == 'I') {
             token_idx = 5;
         } else {
             manual_pattern = legacy;
@@ -565,6 +574,24 @@ static bool parse_row_definition(const std::string &row,
             int parsed_origin_auto = origin_auto ? 1 : 0;
             if (parse_int_token(tok.substr(1), parsed_origin_auto))
                 origin_auto = parsed_origin_auto != 0;
+            continue;
+        }
+        if (tok[0] == 't' || tok[0] == 'T') {
+            int parsed_top_mode = top_mix_mode;
+            if (parse_int_token(tok.substr(1), parsed_top_mode))
+                top_mix_mode = clamp_int(parsed_top_mode, 0, 2);
+            continue;
+        }
+        if (tok[0] == 'f' || tok[0] == 'F') {
+            int parsed_fine = fine_top_lines ? 1 : 0;
+            if (parse_int_token(tok.substr(1), parsed_fine))
+                fine_top_lines = parsed_fine != 0;
+            continue;
+        }
+        if (tok[0] == 'i' || tok[0] == 'I') {
+            int parsed_glaze = ironing_glaze ? 1 : 0;
+            if (parse_int_token(tok.substr(1), parsed_glaze))
+                ironing_glaze = parsed_glaze != 0;
             continue;
         }
         if (tok[0] == 'u' || tok[0] == 'U') {
@@ -2033,6 +2060,9 @@ std::string MixedFilamentManager::serialize_custom_entries()
            << "xb" << format_surface_offset_token(mf.component_b_surface_offset) << ','
            << 'd' << (mf.deleted ? 1 : 0) << ','
            << 'o' << (mf.origin_auto ? 1 : 0) << ','
+           << 't' << clamp_int(mf.top_mix_mode, 0, 2) << ','
+           << 'f' << (mf.fine_top_lines ? 1 : 0) << ','
+           << 'i' << (mf.ironing_glaze ? 1 : 0) << ','
            << 'u' << mf.stable_id;
         if (mf.ui_mode >= 0)
             ss << ",cm" << mf.ui_mode;
@@ -2117,10 +2147,14 @@ void MixedFilamentManager::load_custom_entries(const std::string &serialized, co
         float gradient_start = 0.8f;
         float gradient_end   = 0.2f;
         int   cm_mode = -1;
+        int   top_mix_mode = 0;
+        bool  fine_top_lines = false;
+        bool  ironing_glaze = false;
         if (!parse_row_definition(row, a, b, stable_id, enabled, custom, origin_auto, mix, pointillism_all_filaments,
                                   gradient_component_ids, gradient_component_weights, manual_pattern, distribution_mode,
                                   local_z_max_sublayers, component_a_surface_offset, component_b_surface_offset, deleted,
-                                  gradient_enabled, gradient_start, gradient_end, cm_mode)) {
+                                  gradient_enabled, gradient_start, gradient_end, cm_mode,
+                                  top_mix_mode, fine_top_lines, ironing_glaze)) {
             ++skipped_rows;
             BOOST_LOG_TRIVIAL(warning) << "MixedFilamentManager::load_custom_entries invalid row format: " << row;
             continue;
@@ -2169,6 +2203,9 @@ void MixedFilamentManager::load_custom_entries(const std::string &serialized, co
             mf.manual_pattern = normalize_manual_pattern(manual_pattern);
             mf.distribution_mode = clamp_int(distribution_mode, int(MixedFilament::LayerCycle), int(MixedFilament::Simple));
             mf.local_z_max_sublayers = std::max(0, local_z_max_sublayers);
+            mf.top_mix_mode   = clamp_int(top_mix_mode, 0, 2);
+            mf.fine_top_lines = fine_top_lines;
+            mf.ironing_glaze  = ironing_glaze;
             mf.component_a_surface_offset = clamp_surface_offset(component_a_surface_offset);
             mf.component_b_surface_offset = clamp_surface_offset(component_b_surface_offset);
             mf.mix_b_percent = mf.manual_pattern.empty() ? mix : mix_percent_from_normalized_pattern(mf.manual_pattern);
@@ -2203,6 +2240,9 @@ void MixedFilamentManager::load_custom_entries(const std::string &serialized, co
         mf.manual_pattern = normalize_manual_pattern(manual_pattern);
         mf.distribution_mode = clamp_int(distribution_mode, int(MixedFilament::LayerCycle), int(MixedFilament::Simple));
         mf.local_z_max_sublayers = std::max(0, local_z_max_sublayers);
+        mf.top_mix_mode   = clamp_int(top_mix_mode, 0, 2);
+        mf.fine_top_lines = fine_top_lines;
+        mf.ironing_glaze  = ironing_glaze;
         mf.component_a_surface_offset = clamp_surface_offset(component_a_surface_offset);
         mf.component_b_surface_offset = clamp_surface_offset(component_b_surface_offset);
         if (!mf.manual_pattern.empty())

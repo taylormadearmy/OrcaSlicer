@@ -71,6 +71,11 @@ struct MixedFilament
     // Optional Local-Z cap for this mixed row. 0 disables the cap.
     int local_z_max_sublayers = 0;
 
+    // BETA per-row top-surface mixing settings (tokens t/f/i; default 0 = v1 stripes).
+    int  top_mix_mode    = 0;  // 0 stripes, 1 proportional, 2 dither
+    bool fine_top_lines  = false;
+    bool ironing_glaze   = false;
+
     static constexpr float k_default_gradient_dominant = 0.8f;  // Dominant component ratio
     static constexpr float k_default_gradient_minority = 0.2f;  // Minority component ratio
     static constexpr float k_min_gradient_difference   = 0.05f; // Minimum difference for valid gradient
@@ -121,6 +126,9 @@ struct MixedFilament
                pointillism_all_filaments == rhs.pointillism_all_filaments &&
                distribution_mode == rhs.distribution_mode &&
                local_z_max_sublayers == rhs.local_z_max_sublayers &&
+               top_mix_mode   == rhs.top_mix_mode &&
+               fine_top_lines == rhs.fine_top_lines &&
+               ironing_glaze  == rhs.ironing_glaze &&
                gradient_enabled == rhs.gradient_enabled &&
                std::abs(gradient_start - rhs.gradient_start) <= k_gradient_epsilon &&
                std::abs(gradient_end   - rhs.gradient_end)   <= k_gradient_epsilon &&
