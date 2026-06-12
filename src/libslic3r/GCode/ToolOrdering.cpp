@@ -811,6 +811,7 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
             bool has_sparse_infill = false;
             bool has_solid_infill  = false;
             bool has_top_solid_infill = false;
+            bool has_ironing = false;
             bool something_nonoverriddable = false;
             for (const ExtrusionEntity *ee : layerm->fills.entities) {
                 // fill represents infill extrusions of a single island.
@@ -822,6 +823,8 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
                     has_solid_infill = true;
                     if (role == erTopSolidInfill)
                         has_top_solid_infill = true;
+                    else if (role == erIroning)
+                        has_ironing = true;
                 }
                 else if (role != erNone)
                     has_sparse_infill = true;
@@ -840,7 +843,24 @@ void ToolOrdering::collect_extruders(const PrintObject &object, const std::vecto
 		                    // the region's raw solid infill filament is an enabled mix, GCode splits the
 		                    // top surface lines across all mix component tools — register them all
 		                    // (1-based) so the wipe tower plans every component's visit. Dedup below.
-		                    if (has_top_solid_infill) {
+		                    // IRONING GLAZE extends the gate: a glaze-mix region's erIroning fills are
+		                    // split across the same components by GCode, so a layer with ironing but no
+		                    // top solid infill (e.g. ironing_type = AllSolid) must register them too.
+		                    // Same raw solid_infill_filament key as GCode's row lookup; the row flag
+		                    // check mirrors GCode's glaze gate so registration is a superset of emission
+		                    // (over-registration is purge-only; under-registration must be impossible).
+		                    bool register_top_surface_mix_components = has_top_solid_infill;
+		                    if (!register_top_surface_mix_components && has_ironing &&
+		                        m_mixed_mgr != nullptr && m_num_physical > 0) {
+		                        const int raw_solid_infill_filament = region.config().solid_infill_filament.value;
+		                        if (raw_solid_infill_filament > 0 &&
+		                            m_mixed_mgr->is_mixed(unsigned(raw_solid_infill_filament), m_num_physical)) {
+		                            const MixedFilament *row =
+		                                m_mixed_mgr->mixed_filament_from_id(unsigned(raw_solid_infill_filament), m_num_physical);
+		                            register_top_surface_mix_components = row != nullptr && row->enabled && row->ironing_glaze;
+		                        }
+		                    }
+		                    if (register_top_surface_mix_components) {
 		                        for (const unsigned int component_tool : top_surface_mix_component_tools(
 		                                 m_mixed_mgr, m_num_physical, unsigned(region.config().solid_infill_filament.value)))
 		                            layer_tools.extruders.emplace_back(component_tool);

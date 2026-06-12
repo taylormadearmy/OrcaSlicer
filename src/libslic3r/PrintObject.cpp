@@ -287,11 +287,86 @@ void PrintObject::_transform_hole_to_polyholes()
     }
 }
 
+// Within-layer top-surface mixing (fine top lines + ironing glaze): when a region's
+// solid infill filament resolves to an enabled mix row, land the row's region-level
+// config overrides on the shared PrintRegion configs:
+//  - fine_top_lines: top_surface_line_width = nozzle_diameter / 2 (absolute mm) so the
+//    per-component top stripes interleave at half pitch.
+//  - ironing_glaze: force-enable top-surface ironing (ironing_type = TopSurfaces) when
+//    the region has ironing off; GCode then splits the erIroning pass per line across
+//    the mix components (alternation offset vs the printed stripes).
+//
+// Anchored here rather than at region-config derivation (region_config_from_model_volume
+// below) because that free function runs inside Print::apply without any reach to the
+// Print's MixedFilamentManager or PrintConfig (nozzle_diameter). make_perimeters() is the
+// first object step of every process() run and therefore precedes every consumer of these
+// keys: LayerRegion::flow reads top_surface_line_width during perimeter and fill
+// generation, and Layer::make_ironing reads ironing_type during the ironing step.
+//
+// Guards: enabled mix rows only — non-mix regions and disabled/unknown rows are a strict
+// no-op, and with both flags off the config is never touched (no behaviour change).
+// Idempotent: an absolute width and a monotonic ironing enable, safe to re-run on every
+// process() pass and across objects sharing the same PrintObjectRegions.
+static void apply_top_surface_mix_region_overrides(const Print &print, PrintObjectRegions *shared_regions)
+{
+    if (shared_regions == nullptr)
+        return;
+    const MixedFilamentManager &mixed_mgr = print.mixed_filament_manager();
+    // Same num_physical key as ToolOrdering::collect_extruders and the GCode routing
+    // branch — the three row lookups must agree on the physical/virtual ID boundary.
+    const size_t num_physical = print.config().filament_diameter.size();
+    if (num_physical == 0 || mixed_mgr.enabled_count() == 0)
+        return;
+    for (std::unique_ptr<PrintRegion> &region_ptr : shared_regions->all_regions) {
+        PrintRegion &region = *region_ptr;
+        // Raw (unresolved) solid infill filament id — virtual mix ids live above
+        // num_physical. Same raw key the GCode routing branch and ToolOrdering use.
+        const int raw_solid_infill_filament = region.config().solid_infill_filament.value;
+        if (raw_solid_infill_filament <= 0 ||
+            !mixed_mgr.is_mixed(unsigned(raw_solid_infill_filament), num_physical))
+            continue; // non-mix region: strict no-op
+        const MixedFilament *row = mixed_mgr.mixed_filament_from_id(unsigned(raw_solid_infill_filament), num_physical);
+        if (row == nullptr || !row->enabled)
+            continue; // unknown / disabled row: strict no-op
+        const bool want_fine_top_lines = row->fine_top_lines;
+        const bool want_ironing_glaze  = row->ironing_glaze &&
+                                         region.config().ironing_type == IroningType::NoIroning;
+        if (!want_fine_top_lines && !want_ironing_glaze)
+            continue; // flags off (or ironing already on): config untouched
+        PrintRegionConfig config = region.config();
+        if (want_fine_top_lines) {
+            // Nozzle of the first valid mix component. Never index the per-extruder
+            // vector with the raw virtual id — it is out of range by construction.
+            unsigned int first_component = 0;
+            for (const unsigned int id : MixedFilamentManager::decode_gradient_component_ids(
+                     row->gradient_component_ids, num_physical))
+                if (id >= 1 && id <= num_physical) {
+                    first_component = id;
+                    break;
+                }
+            if (first_component == 0 && row->component_a >= 1 && size_t(row->component_a) <= num_physical)
+                first_component = row->component_a;
+            const double nozzle_dmr =
+                print.config().nozzle_diameter.get_at(first_component > 0 ? first_component - 1 : 0);
+            config.top_surface_line_width = ConfigOptionFloatOrPercent(0.5 * nozzle_dmr, false);
+        }
+        if (want_ironing_glaze)
+            config.ironing_type.value = IroningType::TopSurfaces;
+        region.set_config(std::move(config));
+    }
+}
+
 // 1) Merges typed region slices into stInternal type.
 // 2) Increases an "extra perimeters" counter at region slices where needed.
 // 3) Generates perimeters, gap fills and fill regions (fill regions of type stInternal).
 void PrintObject::make_perimeters()
 {
+    // Within-layer top-surface mixing: region overrides must land before the first
+    // consumer of top_surface_line_width / ironing_type runs. Placed before the step
+    // guards so cached-step re-entries (e.g. only the ironing step invalidated) still
+    // see the overrides on every process() pass.
+    apply_top_surface_mix_region_overrides(*m_print, m_shared_regions);
+
     // prerequisites
     this->slice();
 

@@ -6128,15 +6128,25 @@ LayerResult GCode::process_layer(const Print& print,
                         // Within-layer top-surface mixing: when the region's solid infill filament is an
                         // enabled mix, split its top solid infill per straight line across the mix's
                         // component tools and route each component's lines into that tool's island.
-                        // Strictly erTopSolidInfill — internal solid infill, ironing and all other roles
-                        // keep the single resolved component below.
+                        // Role gate: erTopSolidInfill always; erIroning additionally when the mix row
+                        // requests ironing glaze (checked below). Internal solid infill, plain ironing
+                        // and all other roles keep the single resolved component below.
+                        const ExtrusionRole top_surface_mix_role =
+                            filtered_extrusions->entities.empty() ? erNone : filtered_extrusions->entities.front()->role();
                         if (!is_anything_overridden &&
                             layer_tools.extruder_override == 0 &&
                             entity_type == ObjectByExtruder::Island::Region::INFILL &&
-                            !filtered_extrusions->entities.empty() &&
-                            filtered_extrusions->entities.front()->role() == erTopSolidInfill) {
+                            (top_surface_mix_role == erTopSolidInfill || top_surface_mix_role == erIroning)) {
                             const std::vector<unsigned int>* top_surface_mix_sequence =
                                 top_surface_mix_sequence_for_filament(configured_filament_id);
+                            // IRONING GLAZE gate: an ironing collection of a mix region only splits when
+                            // the row carries the flag. Plain ironing keeps the single resolved component
+                            // silently — that's the feature being off, not a split fallback.
+                            if (top_surface_mix_sequence != nullptr && top_surface_mix_role == erIroning) {
+                                const MixedFilament* glaze_row = top_surface_mix_row_for_filament(configured_filament_id);
+                                if (glaze_row == nullptr || !glaze_row->ironing_glaze)
+                                    top_surface_mix_sequence = nullptr;
+                            }
                             // Invariant: never route to a tool the wipe tower didn't plan. The sequence holds
                             // 1-based component tools; layer_tools.extruders is zero-based after
                             // ToolOrdering::reorder_extruders, so compare with (tool - 1).
@@ -6152,16 +6162,31 @@ LayerResult GCode::process_layer(const Print& print,
                             if (top_surface_mix_sequence != nullptr) {
                                 // Mode dispatch: 0 stripes (per-line round-robin, unchanged), 1 proportional
                                 // (within-line weight-fraction split), 2 dither (Bayer halftone dashes).
-                                // Unknown modes fall back to stripes.
+                                // Unknown modes fall back to stripes. Ironing glaze pieces are always
+                                // per-line round-robin regardless of the row's top_mix_mode.
                                 const MixedFilament* top_surface_mix_row = top_surface_mix_row_for_filament(configured_filament_id);
                                 const int top_surface_mix_mode =
-                                    (top_surface_mix_row != nullptr &&
+                                    (top_surface_mix_role != erIroning &&
+                                     top_surface_mix_row != nullptr &&
                                      (top_surface_mix_row->top_mix_mode == 1 || top_surface_mix_row->top_mix_mode == 2))
                                         ? top_surface_mix_row->top_mix_mode : 0;
                                 std::vector<std::unique_ptr<ExtrusionEntityCollection>> split_by_extruder;
                                 PointillismPathSplitStats split_stats;
                                 bool top_surface_split_ok = false;
-                                if (top_surface_mix_mode == 1 || top_surface_mix_mode == 2) {
+                                if (top_surface_mix_role == erIroning) {
+                                    // IRONING GLAZE: per-line round-robin with the sequence phase offset by
+                                    // +1 relative to the printed top stripes of the same layer, so the glaze
+                                    // pass alternates components against the stripes underneath (alternation
+                                    // only — v1 makes no spatial registration guarantee).
+                                    const size_t sequence_phase =
+                                        (size_t(std::max(0, layer_tools.layer_index)) + 1) % top_surface_mix_sequence->size();
+                                    top_surface_split_ok = split_extrusion_collection_for_top_surface_lines(*filtered_extrusions,
+                                                                                                            *top_surface_mix_sequence,
+                                                                                                            layer_tools.num_physical,
+                                                                                                            sequence_phase,
+                                                                                                            split_by_extruder,
+                                                                                                            split_stats);
+                                } else if (top_surface_mix_mode == 1 || top_surface_mix_mode == 2) {
                                     // Components mirror the sequence builder's filtering, so their tools are
                                     // a subset of the sequence's unique tools — already validated against the
                                     // planned tools by the gate above. The re-check below is defensive only:
