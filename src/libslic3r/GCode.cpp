@@ -4196,19 +4196,25 @@ struct PointillismPathSplitStats
 static constexpr int k_pointillism_path_inset_marker = -7777;
 
 // Shared machinery for path-domain collection splitting. Walks the flattened source
-// collection, breaks every path's polyline into pieces via the supplied callback,
-// assigns pieces round-robin through the weighted component sequence (starting at
-// sequence_phase) and buckets them per 1-based physical tool. Invalid pieces still
-// consume a slot in the sequence (keeps the tool cadence stable) but emit nothing.
+// collection, breaks every path's polyline into pieces via the supplied callback and
+// buckets them per 1-based physical tool. Piece→tool assignment has two flavours,
+// selected per path by the callback's out_tools vector:
+//  - out_tools left empty → pieces are assigned round-robin through the weighted
+//    component sequence (starting at sequence_phase). Invalid pieces still consume a
+//    slot in the sequence (keeps the tool cadence stable) but emit nothing. This is
+//    the legacy stripes/pointillism behaviour and stays byte-identical.
+//  - out_tools non-empty → explicit 1-based per-piece tools, parallel to out_pieces
+//    (proportional / dither top-surface modes). Zero / out-of-range / missing entries
+//    fall back to the first valid sequence tool.
 // Used by the pointillism splitter (fixed-length pieces) and the top-surface mix
-// splitter (direction-change pieces).
+// splitters (direction-change lines, weight-fraction pieces, halftone dashes).
 template<typename SplitPolylineFn>
 static bool split_extrusion_collection_with_polyline_splitter(
     const ExtrusionEntityCollection&                         source,
     const std::vector<unsigned int>&                         sequence,
     size_t                                                   num_physical,
     size_t                                                   sequence_phase,
-    SplitPolylineFn&&                                        split_polyline, // void(const Polyline&, Polylines&)
+    SplitPolylineFn&&                                        split_polyline, // void(const ExtrusionPath&, Polylines& out_pieces, std::vector<unsigned int>& out_tools)
     std::vector<std::unique_ptr<ExtrusionEntityCollection>>& out_by_extruder,
     PointillismPathSplitStats&                               out_stats)
 {
@@ -4253,10 +4259,19 @@ static bool split_extrusion_collection_with_polyline_splitter(
     for (const ExtrusionEntity* entity : flattened.entities) {
         auto split_one_path = [&](const ExtrusionPath& path) {
             Polylines pieces;
-            split_polyline(path.polyline, pieces);
-            for (Polyline& piece : pieces) {
-                append_piece(sequence[sequence_idx % sequence.size()], path, piece);
-                ++sequence_idx;
+            std::vector<unsigned int> piece_tools;
+            split_polyline(path, pieces, piece_tools);
+            if (piece_tools.empty()) {
+                // Round-robin through the weighted component sequence (legacy path).
+                for (Polyline& piece : pieces) {
+                    append_piece(sequence[sequence_idx % sequence.size()], path, piece);
+                    ++sequence_idx;
+                }
+            } else {
+                // Explicit per-piece tools (proportional / dither). Missing entries
+                // behave like invalid ids: append_piece falls back.
+                for (size_t i = 0; i < pieces.size(); ++i)
+                    append_piece(i < piece_tools.size() ? piece_tools[i] : 0u, path, pieces[i]);
             }
         };
 
@@ -4297,8 +4312,8 @@ static bool split_extrusion_collection_for_pointillism_paths(
     const double trim_each_end = std::max(0.0, split_gap_scaled * 0.5);
     return split_extrusion_collection_with_polyline_splitter(
         source, sequence, num_physical, sequence_phase,
-        [split_length_scaled, trim_each_end](const Polyline& src, Polylines& out) {
-            split_polyline_by_length_for_pointillism(src, split_length_scaled, out);
+        [split_length_scaled, trim_each_end](const ExtrusionPath& path, Polylines& out, std::vector<unsigned int>& /*out_tools*/) {
+            split_polyline_by_length_for_pointillism(path.polyline, split_length_scaled, out);
             if (trim_each_end > EPSILON)
                 for (Polyline& piece : out)
                     if (!trim_polyline_for_pointillism_gap(piece, trim_each_end))
@@ -4374,8 +4389,305 @@ static bool split_extrusion_collection_for_top_surface_lines(
 {
     return split_extrusion_collection_with_polyline_splitter(
         source, sequence, num_physical, sequence_phase,
-        [](const Polyline& src, Polylines& out) {
-            split_polyline_at_direction_changes_for_top_surface(src, out);
+        [](const ExtrusionPath& path, Polylines& out, std::vector<unsigned int>& /*out_tools*/) {
+            split_polyline_at_direction_changes_for_top_surface(path.polyline, out);
+        },
+        out_by_extruder, out_stats);
+}
+
+// One weighted component of a mix row for the proportional / dither top-surface
+// modes: 1-based physical tool plus the end of its cumulative weight interval.
+// Component i owns fractions [cum_end(i-1), cum_end(i)) with cum_end(-1) = 0 and
+// cum_end(last) forced to exactly 1.0.
+struct TopSurfaceMixComponentShare
+{
+    unsigned int tool { 0 };
+    double       cum_end { 0.0 };
+};
+
+// Weighted components of a mix row in first-appearance order, as cumulative weight
+// fractions. Mirrors the id/weight filtering of top_surface_mix_sequence_for_row
+// (gradient components with decoded weights, ratio_a/ratio_b fallback, zero-weight
+// components dropped — they must never be assigned), so the returned tools are always
+// a subset of that sequence's unique tools. Returns empty unless at least two unique
+// valid components with positive weight survive.
+static std::vector<TopSurfaceMixComponentShare> top_surface_mix_components_for_row(const MixedFilament& mf, size_t num_physical)
+{
+    if (!mf.enabled || num_physical == 0)
+        return {};
+
+    std::vector<unsigned int> ids;
+    std::vector<int>          weights;
+    const std::vector<unsigned int> gradient_ids = decode_gradient_component_ids_for_gcode(mf, num_physical);
+    if (gradient_ids.size() >= 2) {
+        ids     = gradient_ids;
+        weights = decode_gradient_component_weights_for_gcode(mf, gradient_ids.size());
+        if (weights.empty())
+            weights.assign(ids.size(), 1);
+    } else {
+        if (mf.component_a < 1 || mf.component_a > num_physical ||
+            mf.component_b < 1 || mf.component_b > num_physical ||
+            mf.component_a == mf.component_b)
+            return {};
+        ids = { mf.component_a, mf.component_b };
+        const int ratio_a = std::max(0, mf.ratio_a);
+        const int ratio_b = std::max(0, mf.ratio_b);
+        weights = (ratio_a == 0 && ratio_b == 0) ? std::vector<int>{ 1, 1 } : std::vector<int>{ ratio_a, ratio_b };
+    }
+
+    // Filter invalid / zero-weight entries; merge duplicate ids into the first occurrence.
+    std::vector<unsigned int> filtered_ids;
+    std::vector<long long>    counts;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const unsigned int id = ids[i];
+        const int          w  = (i < weights.size()) ? std::max(0, weights[i]) : 0;
+        if (w <= 0 || id < 1 || id > num_physical)
+            continue;
+        auto it = std::find(filtered_ids.begin(), filtered_ids.end(), id);
+        if (it != filtered_ids.end()) {
+            counts[size_t(it - filtered_ids.begin())] += w;
+        } else {
+            filtered_ids.emplace_back(id);
+            counts.emplace_back(w);
+        }
+    }
+    if (filtered_ids.empty()) {
+        // Mirror build_weighted_gradient_sequence_for_gcode: all-zero weights → equal shares.
+        for (const unsigned int id : ids) {
+            if (id < 1 || id > num_physical)
+                continue;
+            if (std::find(filtered_ids.begin(), filtered_ids.end(), id) == filtered_ids.end()) {
+                filtered_ids.emplace_back(id);
+                counts.emplace_back(1);
+            }
+        }
+    }
+    if (filtered_ids.size() < 2)
+        return {};
+
+    const double total = double(std::accumulate(counts.begin(), counts.end(), (long long) 0));
+    if (total <= 0.)
+        return {};
+    std::vector<TopSurfaceMixComponentShare> components;
+    components.reserve(filtered_ids.size());
+    double cum = 0.;
+    for (size_t i = 0; i < filtered_ids.size(); ++i) {
+        cum += double(counts[i]) / total;
+        components.push_back({ filtered_ids[i], cum });
+    }
+    components.back().cum_end = 1.0;
+    return components;
+}
+
+// Map a fraction in [0, 1] to the component owning that cumulative weight interval.
+static unsigned int top_surface_mix_component_at_fraction(const std::vector<TopSurfaceMixComponentShare>& components, double fraction)
+{
+    if (components.empty())
+        return 0;
+    if (fraction < 0.)
+        fraction = 0.;
+    for (const TopSurfaceMixComponentShare& component : components)
+        if (fraction < component.cum_end)
+            return component.tool;
+    return components.back().tool;
+}
+
+// Wrap a value into [0, 1).
+static inline double top_surface_mix_frac(double v)
+{
+    double f = v - std::floor(v);
+    if (f >= 1.0)
+        f = 0.0;
+    return f;
+}
+
+// PROPORTIONAL mode: split one straight top-surface line at the cumulative-weight
+// fractions of its length so e.g. a 70/30 mix prints the first 70% of the line in
+// component A and the rest in B. The boundaries stagger line-to-line with a brick
+// phase of 0.25 * (line_index % 4): the cumulative interval mapping is cyclically
+// shifted, i.e. boundaries sit at frac(c_i + phase) and a position t maps to the
+// component owning frac(t - phase). Pieces shorter than min_piece_len merge into a
+// neighbour instead of emitting slivers; a line shorter than two minimum pieces is
+// kept whole on the single component owning its midpoint.
+static void split_top_surface_line_proportional(const Polyline&                                 line,
+                                                const std::vector<TopSurfaceMixComponentShare>& components,
+                                                const size_t                                    line_index,
+                                                const double                                    min_piece_len,
+                                                Polylines&                                      out_pieces,
+                                                std::vector<unsigned int>&                      out_tools)
+{
+    if (!line.is_valid() || line.points.size() < 2 || components.size() < 2)
+        return;
+
+    const double phase     = 0.25 * double(line_index % 4);
+    const double total_len = line.length();
+    auto tool_at = [&components, phase](double t) -> unsigned int {
+        return top_surface_mix_component_at_fraction(components, top_surface_mix_frac(t - phase));
+    };
+
+    if (total_len <= std::max(2.0 * min_piece_len, double(EPSILON))) {
+        // Degenerate: shorter than two minimum pieces → single tool, no split.
+        out_pieces.emplace_back(line);
+        out_tools.emplace_back(tool_at(0.5));
+        return;
+    }
+
+    // Boundary positions: every cumulative point (including the 0 cycle wrap) shifted
+    // by the brick phase. Cuts inside a sliver of either line end are dropped — the
+    // sliver merges into the neighbouring piece.
+    std::vector<double> cuts;
+    cuts.reserve(components.size());
+    auto push_cut = [&](double f) {
+        const double pos = top_surface_mix_frac(f) * total_len;
+        if (pos > min_piece_len && pos < total_len - min_piece_len)
+            cuts.emplace_back(pos);
+    };
+    push_cut(phase); // cumulative 0
+    for (size_t i = 0; i + 1 < components.size(); ++i)
+        push_cut(components[i].cum_end + phase);
+    std::sort(cuts.begin(), cuts.end());
+
+    // Sliver merge between consecutive cuts: drop any cut closer than min_piece_len
+    // to the previously accepted one.
+    std::vector<double> accepted;
+    accepted.reserve(cuts.size());
+    for (const double pos : cuts)
+        if (accepted.empty() || pos - accepted.back() >= min_piece_len)
+            accepted.emplace_back(pos);
+
+    if (accepted.empty()) {
+        out_pieces.emplace_back(line);
+        out_tools.emplace_back(tool_at(0.5));
+        return;
+    }
+
+    Polyline remainder = line;
+    double   consumed  = 0.;
+    for (const double pos : accepted) {
+        Polyline head;
+        Polyline tail;
+        if (!remainder.split_at_length(pos - consumed, &head, &tail) ||
+            !head.is_valid() || !tail.is_valid() || tail.points.size() < 2)
+            break; // numerical failure: emit whatever remains as one piece below
+        out_pieces.emplace_back(std::move(head));
+        out_tools.emplace_back(tool_at((consumed + pos) * 0.5 / total_len));
+        remainder = std::move(tail);
+        consumed  = pos;
+    }
+    if (remainder.is_valid() && remainder.points.size() >= 2) {
+        out_pieces.emplace_back(std::move(remainder));
+        out_tools.emplace_back(tool_at((consumed + total_len) * 0.5 / total_len));
+    }
+}
+
+// DITHER mode: chop one straight top-surface line into fixed-length dashes and pick
+// each dash's component with an ordered 4x4 Bayer halftone sampled at the dash
+// midpoint on a cell grid of cell_size. Weights become dot density; the pattern is
+// purely position-based, so it is deterministic and stable across re-slices (no RNG).
+// Dashes shorter than min_piece_len merge into the preceding dash.
+static void split_top_surface_line_dither(const Polyline&                                 line,
+                                          const std::vector<TopSurfaceMixComponentShare>& components,
+                                          const double                                    dash_len,
+                                          const double                                    cell_size,
+                                          const double                                    min_piece_len,
+                                          Polylines&                                      out_pieces,
+                                          std::vector<unsigned int>&                      out_tools)
+{
+    if (!line.is_valid() || line.points.size() < 2 || components.size() < 2 ||
+        dash_len <= EPSILON || cell_size <= EPSILON)
+        return;
+
+    Polylines dashes;
+    split_polyline_by_length_for_pointillism(line, dash_len, dashes);
+
+    // Sliver merge: a trailing dash shorter than min_piece_len joins the previous one
+    // (fixed-length chopping only ever leaves the last dash short). Consecutive dashes
+    // share their split point, so skip the duplicated first point when concatenating.
+    Polylines merged;
+    merged.reserve(dashes.size());
+    for (Polyline& dash : dashes) {
+        if (!dash.is_valid() || dash.points.size() < 2)
+            continue;
+        if (!merged.empty() && dash.length() < min_piece_len) {
+            Polyline& prev = merged.back();
+            prev.points.insert(prev.points.end(), dash.points.begin() + 1, dash.points.end());
+        } else {
+            merged.emplace_back(std::move(dash));
+        }
+    }
+
+    static const int k_bayer4[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    for (Polyline& dash : merged) {
+        // Dashes are straight runs (post direction-change splitting), so the endpoint
+        // average is the midpoint.
+        const Point& a     = dash.points.front();
+        const Point& b     = dash.points.back();
+        const double mid_x = 0.5 * (double(a.x()) + double(b.x()));
+        const double mid_y = 0.5 * (double(a.y()) + double(b.y()));
+        const int    bx    = int(std::floor(mid_x / cell_size)) & 3;
+        const int    by    = int(std::floor(mid_y / cell_size)) & 3;
+        const double threshold = (double(k_bayer4[by][bx]) + 0.5) / 16.0; // [0, 1)
+        out_pieces.emplace_back(std::move(dash));
+        out_tools.emplace_back(top_surface_mix_component_at_fraction(components, threshold));
+    }
+}
+
+// Scaled minimum piece length for the proportional / dither sliver guards: twice the
+// path's line width, with a 0.4mm fallback when the path carries no width.
+static inline double top_surface_mix_min_piece_len_scaled(const ExtrusionPath& path)
+{
+    const double width_mm = double(path.width) > EPSILON ? double(path.width) : 0.4;
+    return 2.0 * scaled<double>(width_mm);
+}
+
+// PROPORTIONAL collection splitter: direction-change splitting first (one piece per
+// straight top line), then each line splits at the cumulative-weight fractions of its
+// own length with a per-line brick phase. Piece→tool assignment is by within-line
+// position (explicit out_tools), not the round-robin sequence; the sequence is passed
+// only for the shared template's gating / fallback tool.
+static bool split_extrusion_collection_for_top_surface_proportional(
+    const ExtrusionEntityCollection&                         source,
+    const std::vector<unsigned int>&                         sequence,
+    const std::vector<TopSurfaceMixComponentShare>&          components,
+    size_t                                                   num_physical,
+    std::vector<std::unique_ptr<ExtrusionEntityCollection>>& out_by_extruder,
+    PointillismPathSplitStats&                               out_stats)
+{
+    size_t line_index = 0; // persists across paths so the brick phase keeps cycling
+    return split_extrusion_collection_with_polyline_splitter(
+        source, sequence, num_physical, /*sequence_phase=*/0,
+        [&components, &line_index](const ExtrusionPath& path, Polylines& out, std::vector<unsigned int>& out_tools) {
+            const double min_piece_len = top_surface_mix_min_piece_len_scaled(path);
+            Polylines lines;
+            split_polyline_at_direction_changes_for_top_surface(path.polyline, lines);
+            for (const Polyline& line : lines)
+                split_top_surface_line_proportional(line, components, line_index++, min_piece_len, out, out_tools);
+        },
+        out_by_extruder, out_stats);
+}
+
+// DITHER collection splitter: direction-change splitting first, then fixed-length
+// dashes assigned by the Bayer halftone. Cell grid is 2x the line width; dash length
+// is the engine constant k_dither_dash_len (not user-exposed in v1).
+static bool split_extrusion_collection_for_top_surface_dither(
+    const ExtrusionEntityCollection&                         source,
+    const std::vector<unsigned int>&                         sequence,
+    const std::vector<TopSurfaceMixComponentShare>&          components,
+    size_t                                                   num_physical,
+    std::vector<std::unique_ptr<ExtrusionEntityCollection>>& out_by_extruder,
+    PointillismPathSplitStats&                               out_stats)
+{
+    // const double, NOT constexpr — SCALING_FACTOR is runtime.
+    const double k_dither_dash_len = scaled<double>(3.0);
+    return split_extrusion_collection_with_polyline_splitter(
+        source, sequence, num_physical, /*sequence_phase=*/0,
+        [&components, k_dither_dash_len](const ExtrusionPath& path, Polylines& out, std::vector<unsigned int>& out_tools) {
+            const double min_piece_len = top_surface_mix_min_piece_len_scaled(path);
+            const double cell_size     = min_piece_len; // 2x line width
+            Polylines lines;
+            split_polyline_at_direction_changes_for_top_surface(path.polyline, lines);
+            for (const Polyline& line : lines)
+                split_top_surface_line_dither(line, components, k_dither_dash_len, cell_size, min_piece_len, out, out_tools);
         },
         out_by_extruder, out_stats);
 }
@@ -5140,6 +5452,8 @@ LayerResult GCode::process_layer(const Print& print,
     size_t pointillism_path_split_segments  = 0;
     size_t pointillism_path_split_fallbacks = 0;
     std::map<unsigned int, std::vector<unsigned int>> top_surface_mix_sequence_cache;
+    std::map<unsigned int, const MixedFilament*>      top_surface_mix_row_cache;
+    unsigned int top_surface_mix_modes_seen = 0; // bitmask: bit n set when mode n produced a split this layer
     size_t top_surface_mix_split_entities  = 0;
     size_t top_surface_mix_split_segments  = 0;
     size_t top_surface_mix_split_fallbacks = 0;
@@ -5226,6 +5540,22 @@ LayerResult GCode::process_layer(const Print& print,
 
         auto inserted = top_surface_mix_sequence_cache.emplace(filament_id_1based, std::move(sequence));
         return inserted.first->second.empty() ? nullptr : &inserted.first->second;
+    };
+    // Sibling lookup to top_surface_mix_sequence_for_filament: the mix row itself, for
+    // top_mix_mode + weights. Same is_mixed gate; the enabled-row gate is implied by
+    // only consulting this when the sequence lookup returned non-null (the sequence
+    // builder rejects disabled rows).
+    auto top_surface_mix_row_for_filament = [&](unsigned int filament_id_1based) -> const MixedFilament* {
+        if (filament_id_1based == 0 || layer_tools.mixed_mgr == nullptr || layer_tools.num_physical == 0)
+            return nullptr;
+        auto cache_it = top_surface_mix_row_cache.find(filament_id_1based);
+        if (cache_it != top_surface_mix_row_cache.end())
+            return cache_it->second;
+        const MixedFilament* mixed_row = nullptr;
+        if (layer_tools.mixed_mgr->is_mixed(filament_id_1based, layer_tools.num_physical))
+            mixed_row = layer_tools.mixed_mgr->mixed_filament_from_id(filament_id_1based, layer_tools.num_physical);
+        top_surface_mix_row_cache.emplace(filament_id_1based, mixed_row);
+        return mixed_row;
     };
     auto grouped_manual_pattern_mixed_filament_id =
         [&layer_tools, &configured_filament_id_1based](const GCode::ObjectByExtruder::Island::Region::Type entity_type,
@@ -5820,24 +6150,63 @@ LayerResult GCode::process_layer(const Print& print,
                                     }
                             }
                             if (top_surface_mix_sequence != nullptr) {
+                                // Mode dispatch: 0 stripes (per-line round-robin, unchanged), 1 proportional
+                                // (within-line weight-fraction split), 2 dither (Bayer halftone dashes).
+                                // Unknown modes fall back to stripes.
+                                const MixedFilament* top_surface_mix_row = top_surface_mix_row_for_filament(configured_filament_id);
+                                const int top_surface_mix_mode =
+                                    (top_surface_mix_row != nullptr &&
+                                     (top_surface_mix_row->top_mix_mode == 1 || top_surface_mix_row->top_mix_mode == 2))
+                                        ? top_surface_mix_row->top_mix_mode : 0;
                                 std::vector<std::unique_ptr<ExtrusionEntityCollection>> split_by_extruder;
                                 PointillismPathSplitStats split_stats;
-                                // The phase only varies per layer, so it resets per island: many small
-                                // islands in one layer bias toward the same starting component. Known
-                                // trade-off, shared with the pointillism split above.
-                                const size_t sequence_phase =
-                                    size_t(std::max(0, layer_tools.layer_index)) % top_surface_mix_sequence->size();
-                                // bucket_count >= 2: single-line islands stay single-tool by design —
-                                // splitting them would add tool changes without any visible mixing.
-                                if (split_extrusion_collection_for_top_surface_lines(*filtered_extrusions,
-                                                                                     *top_surface_mix_sequence,
-                                                                                     layer_tools.num_physical,
-                                                                                     sequence_phase,
-                                                                                     split_by_extruder,
-                                                                                     split_stats) &&
-                                    split_stats.bucket_count >= 2) {
+                                bool top_surface_split_ok = false;
+                                if (top_surface_mix_mode == 1 || top_surface_mix_mode == 2) {
+                                    // Components mirror the sequence builder's filtering, so their tools are
+                                    // a subset of the sequence's unique tools — already validated against the
+                                    // planned tools by the gate above. The re-check below is defensive only:
+                                    // the planned-tools invariant must hold for every mode.
+                                    std::vector<TopSurfaceMixComponentShare> top_surface_mix_components =
+                                        top_surface_mix_components_for_row(*top_surface_mix_row, layer_tools.num_physical);
+                                    for (const TopSurfaceMixComponentShare& component : top_surface_mix_components)
+                                        if (component.tool < 1 || component.tool > layer_tools.num_physical ||
+                                            !layer_tools.has_extruder(component.tool - 1)) {
+                                            top_surface_mix_components.clear();
+                                            break;
+                                        }
+                                    if (top_surface_mix_components.size() >= 2)
+                                        top_surface_split_ok = (top_surface_mix_mode == 1)
+                                            ? split_extrusion_collection_for_top_surface_proportional(*filtered_extrusions,
+                                                                                                      *top_surface_mix_sequence,
+                                                                                                      top_surface_mix_components,
+                                                                                                      layer_tools.num_physical,
+                                                                                                      split_by_extruder,
+                                                                                                      split_stats)
+                                            : split_extrusion_collection_for_top_surface_dither(*filtered_extrusions,
+                                                                                                *top_surface_mix_sequence,
+                                                                                                top_surface_mix_components,
+                                                                                                layer_tools.num_physical,
+                                                                                                split_by_extruder,
+                                                                                                split_stats);
+                                } else {
+                                    // The phase only varies per layer, so it resets per island: many small
+                                    // islands in one layer bias toward the same starting component. Known
+                                    // trade-off, shared with the pointillism split above.
+                                    const size_t sequence_phase =
+                                        size_t(std::max(0, layer_tools.layer_index)) % top_surface_mix_sequence->size();
+                                    top_surface_split_ok = split_extrusion_collection_for_top_surface_lines(*filtered_extrusions,
+                                                                                                            *top_surface_mix_sequence,
+                                                                                                            layer_tools.num_physical,
+                                                                                                            sequence_phase,
+                                                                                                            split_by_extruder,
+                                                                                                            split_stats);
+                                }
+                                // bucket_count >= 2: single-line / single-tool islands stay single-tool by
+                                // design — splitting them would add tool changes without any visible mixing.
+                                if (top_surface_split_ok && split_stats.bucket_count >= 2) {
                                     ++top_surface_mix_split_entities;
                                     top_surface_mix_split_segments += split_stats.segment_count;
+                                    top_surface_mix_modes_seen |= 1u << unsigned(top_surface_mix_mode);
                                     route_split_buckets_to_islands(split_by_extruder);
                                     continue;
                                 }
@@ -6805,6 +7174,7 @@ LayerResult GCode::process_layer(const Print& print,
                                  << " print_z=" << print_z
                                  << " entities=" << top_surface_mix_split_entities
                                  << " segments=" << top_surface_mix_split_segments
+                                 << " modes_seen=" << top_surface_mix_modes_seen // bitmask: 1 stripes, 2 proportional, 4 dither
                                  << " split_fallbacks=" << top_surface_mix_split_fallbacks;
     }
 
