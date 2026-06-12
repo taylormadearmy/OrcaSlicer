@@ -962,6 +962,25 @@ std::vector<unsigned int> Print::extruders(bool conside_custom_gcode) const
     return extruders;
 }
 
+// B145: count the PHYSICAL filaments the print actually uses, expanding any
+// virtual mix id to its component tools. A single-object mix print configures
+// only one (virtual) filament per region, but the mix emits >=2 physical tool
+// changes at G-code export — so the raw extruders() count of 1 wrongly trips
+// normalize_fdm_2's single-filament prime-tower auto-disable. num_physical uses
+// filament_diameter.size() to match ToolOrdering/GCode's mix resolution basis.
+size_t Print::mix_expanded_used_filament_count(bool consider_custom_gcode) const
+{
+    std::vector<unsigned int> ext = this->extruders(consider_custom_gcode); // 0-based
+    const size_t num_physical = m_config.filament_diameter.size();
+    std::vector<int> ids;
+    ids.reserve(ext.size());
+    for (unsigned int e : ext) ids.push_back(int(e) + 1);   // -> 1-based for expand
+    m_mixed_filament_mgr.expand_virtual_extruder_ids(ids, num_physical);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids.size();
+}
+
 void Print::filament_rule_mismatch_flags(NozzleFilamentRuleMismatch& out_nozzle_mismatch,
                                          bool& out_gesp,
                                          bool& out_pei_not_pla,
