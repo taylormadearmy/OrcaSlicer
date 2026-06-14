@@ -72,7 +72,7 @@ struct MixedFilament
     int local_z_max_sublayers = 0;
 
     // BETA per-row top-surface mixing settings (tokens t/f/i; default 0 = v1 stripes).
-    int  top_mix_mode    = 0;  // 0 stripes, 1 proportional, 2 dither
+    int  top_mix_mode    = 0;  // 0 stripes, 1 proportional, 2 dither, 3 off
     bool fine_top_lines  = false;
     bool ironing_glaze   = false;
 

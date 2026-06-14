@@ -4097,6 +4097,8 @@ static std::vector<unsigned int> top_surface_mix_sequence_for_row(const MixedFil
 {
     if (!mf.enabled || num_physical == 0)
         return {};
+    if (mf.top_mix_mode == 3)
+        return {};
 
     const std::vector<unsigned int> gradient_ids = decode_gradient_component_ids_for_gcode(mf, num_physical);
     if (gradient_ids.size() >= 2) {
@@ -4414,6 +4416,8 @@ struct TopSurfaceMixComponentShare
 static std::vector<TopSurfaceMixComponentShare> top_surface_mix_components_for_row(const MixedFilament& mf, size_t num_physical)
 {
     if (!mf.enabled || num_physical == 0)
+        return {};
+    if (mf.top_mix_mode == 3)
         return {};
 
     std::vector<unsigned int> ids;

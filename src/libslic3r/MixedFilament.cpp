@@ -579,7 +579,7 @@ static bool parse_row_definition(const std::string &row,
         if (tok[0] == 't' || tok[0] == 'T') {
             int parsed_top_mode = top_mix_mode;
             if (parse_int_token(tok.substr(1), parsed_top_mode))
-                top_mix_mode = clamp_int(parsed_top_mode, 0, 2);
+                top_mix_mode = clamp_int(parsed_top_mode, 0, 3);
             continue;
         }
         if (tok[0] == 'f' || tok[0] == 'F') {
@@ -2060,7 +2060,7 @@ std::string MixedFilamentManager::serialize_custom_entries()
            << "xb" << format_surface_offset_token(mf.component_b_surface_offset) << ','
            << 'd' << (mf.deleted ? 1 : 0) << ','
            << 'o' << (mf.origin_auto ? 1 : 0) << ','
-           << 't' << clamp_int(mf.top_mix_mode, 0, 2) << ','
+           << 't' << clamp_int(mf.top_mix_mode, 0, 3) << ','
            << 'f' << (mf.fine_top_lines ? 1 : 0) << ','
            << 'i' << (mf.ironing_glaze ? 1 : 0) << ','
            << 'u' << mf.stable_id;
@@ -2203,7 +2203,7 @@ void MixedFilamentManager::load_custom_entries(const std::string &serialized, co
             mf.manual_pattern = normalize_manual_pattern(manual_pattern);
             mf.distribution_mode = clamp_int(distribution_mode, int(MixedFilament::LayerCycle), int(MixedFilament::Simple));
             mf.local_z_max_sublayers = std::max(0, local_z_max_sublayers);
-            mf.top_mix_mode   = clamp_int(top_mix_mode, 0, 2);
+            mf.top_mix_mode   = clamp_int(top_mix_mode, 0, 3);
             mf.fine_top_lines = fine_top_lines;
             mf.ironing_glaze  = ironing_glaze;
             mf.component_a_surface_offset = clamp_surface_offset(component_a_surface_offset);
@@ -2240,7 +2240,7 @@ void MixedFilamentManager::load_custom_entries(const std::string &serialized, co
         mf.manual_pattern = normalize_manual_pattern(manual_pattern);
         mf.distribution_mode = clamp_int(distribution_mode, int(MixedFilament::LayerCycle), int(MixedFilament::Simple));
         mf.local_z_max_sublayers = std::max(0, local_z_max_sublayers);
-        mf.top_mix_mode   = clamp_int(top_mix_mode, 0, 2);
+        mf.top_mix_mode   = clamp_int(top_mix_mode, 0, 3);
         mf.fine_top_lines = fine_top_lines;
         mf.ironing_glaze  = ironing_glaze;
         mf.component_a_surface_offset = clamp_surface_offset(component_a_surface_offset);

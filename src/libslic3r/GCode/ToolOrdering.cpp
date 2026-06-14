@@ -133,6 +133,8 @@ std::vector<unsigned int> top_surface_mix_component_tools(const MixedFilamentMan
     const MixedFilament *mixed_row = mixed_mgr->mixed_filament_from_id(filament_id_1based, num_physical);
     if (mixed_row == nullptr || !mixed_row->enabled)
         return tools;
+    if (mixed_row->top_mix_mode == 3)
+        return tools;
 
     std::vector<unsigned int> ids =
         MixedFilamentManager::decode_gradient_component_ids(mixed_row->gradient_component_ids, num_physical);
