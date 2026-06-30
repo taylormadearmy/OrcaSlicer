@@ -1996,8 +1996,10 @@ void ModelObject::split(ModelObjectPtrs* new_objects)
         }
     }
 
+#ifndef __ANDROID__
     FaceDetector face_detector(all_meshes, all_transfos, 1.0);
     face_detector.detect_exterior_face();
+#endif
 
     int volume_mesh_begin = 0;
     for (int i = 0; i < volume_mesh_counts.size(); i++) {
@@ -2069,6 +2071,8 @@ void ModelObject::split(ModelObjectPtrs* new_objects)
             // Preserve modifiers and other non-part volumes
             for (ModelVolume* vol : this->volumes) {
                 if (vol->type() != ModelVolumeType::MODEL_PART) {
+                    if (!vol->mesh().bounding_box().intersects(volume->mesh().bounding_box()))
+                        continue;
                     ModelVolume* added_non_part = new_object->add_volume(*vol);
                     added_non_part->set_offset(added_non_part->get_offset() - new_vol->get_offset());
                     // reset the source to disable reload from disk
