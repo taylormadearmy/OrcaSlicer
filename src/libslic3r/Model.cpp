@@ -1962,7 +1962,7 @@ void ModelObject::split(ModelObjectPtrs* new_objects)
     std::vector<Transform3d> all_transfos;
     std::vector<std::pair<int, int>> volume_mesh_counts;
     all_meshes.reserve(this->volumes.size() * 5);
-    bool is_multi_volume_object = (this->volumes.size() > 1);
+    bool is_multi_volume_object = (this->parts_count() > 1);
 
     for (int volume_idx = 0; volume_idx < this->volumes.size(); volume_idx++) {
         ModelVolume* volume = this->volumes[volume_idx];
@@ -2064,6 +2064,16 @@ void ModelObject::split(ModelObjectPtrs* new_objects)
                 Transform3d new_assemble_transform      = assemble_matrix * new_instance_inverse_matrix;
                 model_instance->set_assemble_from_transform(new_assemble_transform);
                 model_instance->set_offset_to_assembly(new_vol->get_offset());
+            }
+
+            // Preserve modifiers and other non-part volumes
+            for (ModelVolume* vol : this->volumes) {
+                if (vol->type() != ModelVolumeType::MODEL_PART) {
+                    ModelVolume* added_non_part = new_object->add_volume(*vol);
+                    added_non_part->set_offset(added_non_part->get_offset() - new_vol->get_offset());
+                    // reset the source to disable reload from disk
+                    added_non_part->source = ModelVolume::Source();
+                }
             }
 
             new_vol->set_offset(Vec3d::Zero());
