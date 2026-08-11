@@ -2474,7 +2474,16 @@ void Print::process(long long *time_cost_with_cache, bool use_cache)
     if (!use_cache) {
         for (PrintObject *obj : m_objects) {
             if (need_slicing_objects.count(obj) != 0) {
-                obj->make_perimeters();
+                try {
+                    obj->make_perimeters();
+                } catch (const Slic3r::CanceledException &) {
+                    throw;
+                } catch (const std::exception &e) {
+                    // Preserve the failing Print::process stage across the JNI boundary.
+                    // libc++ reports several allocation/range failures only as "vector",
+                    // which made the Android crash diagnostics otherwise unactionable.
+                    throw std::runtime_error(std::string("make_perimeters: ") + e.what());
+                }
             }
             else {
                 if (obj->set_started(posSlice))

@@ -147,8 +147,18 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
             extrusion_width = perimeter_generator.perimeter_flow.width();
         }
 
-        // Apply fuzzy skin if it is enabled for at least some part of the polygon.
-        const Polygon polygon = apply_fuzzy_skin(loop.polygon, perimeter_generator, loop.depth, loop.is_contour);
+        // Avoid copying every classic-wall polygon through tbb::scalable_allocator when
+        // fuzzy skin is disabled. On Android/ARM64 that temporary's Points storage could
+        // become aliased during the clipping calls below and was then freed twice at the
+        // end of the loop. Most profiles, including Bambu 0.20 Standard, do not use fuzzy
+        // skin, so retain a reference to the owned loop polygon in that common path.
+        Polygon fuzzy_polygon;
+        const Polygon *polygon = &loop.polygon;
+        if (perimeter_generator.has_fuzzy_skin) {
+            fuzzy_polygon = apply_fuzzy_skin(
+                loop.polygon, perimeter_generator, loop.depth, loop.is_contour);
+            polygon = &fuzzy_polygon;
+        }
 
         ExtrusionPaths paths;
         if (perimeter_generator.config->detect_overhang_wall && perimeter_generator.layer_id > perimeter_generator.object_config->raft_layers) {
@@ -156,7 +166,7 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
 
             // get non 100% overhang paths by intersecting this loop with the grown lower slices
             // prepare grown lower layer slices for overhang detection
-            BoundingBox bbox(polygon.points);
+            BoundingBox bbox(polygon->points);
             bbox.offset(SCALED_EPSILON);
 
             // Always reverse extrusion if use fuzzy skin: https://github.com/SoftFever/OrcaSlicer/pull/2413#issuecomment-1769735357
@@ -171,7 +181,7 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
             // Skip the check if we already found steep overhangs
             bool found_steep_overhang = (loop.is_contour && steep_overhang_contour) || (!loop.is_contour && steep_overhang_hole);
             if (overhangs_reverse && !found_steep_overhang) {
-                detect_steep_overhang(perimeter_generator.config, loop.is_contour, bbox, extrusion_width, Polygons{polygon}, perimeter_generator.lower_slices,
+                detect_steep_overhang(perimeter_generator.config, loop.is_contour, bbox, extrusion_width, Polygons{*polygon}, perimeter_generator.lower_slices,
                                       steep_overhang_contour, steep_overhang_hole);
             }
 
@@ -179,10 +189,10 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
 
             Polygons lower_polygons_series_clipped = ClipperUtils::clip_clipper_polygons_with_subject_bbox(lower_polygons_series->back(), bbox);
 
-            Polylines inside_polines = intersection_pl({polygon}, lower_polygons_series_clipped);
+            Polylines inside_polines = intersection_pl({*polygon}, lower_polygons_series_clipped);
 
 
-            remain_polines = diff_pl({polygon}, lower_polygons_series_clipped);
+            remain_polines = diff_pl({*polygon}, lower_polygons_series_clipped);
 
             if (!inside_polines.empty())
                 extrusion_paths_append(
@@ -216,7 +226,7 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
 
             ExtrusionPath path(role);
             //BBS.
-            path.polyline = polygon.split_at_first_point();
+            path.polyline = polygon->split_at_first_point();
             path.mm3_per_mm = extrusion_mm3_per_mm;
             path.width = extrusion_width;
             path.height     = (float)perimeter_generator.layer_height;
@@ -1122,6 +1132,7 @@ static void reorient_perimeters(ExtrusionEntityCollection &entities, bool steep_
 
 void PerimeterGenerator::process_classic()
 {
+    // Classic-wall generation is exercised by the Android Dragon Scale regression.
     group_region_by_fuzzify(*this);
 
     // other perimeters

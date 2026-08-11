@@ -22,6 +22,10 @@
 #include "format.hpp"
 
 #include <float.h>
+// Android must intercept parallel_for before oneAPI's header establishes TBB's
+// shared include guard.  Wall generation otherwise bypasses tbb_serial and can
+// corrupt moved ExPolygon/MultiPoint storage on ARM64.
+#include <tbb/parallel_for.h>
 #include <oneapi/tbb/blocked_range.h>
 #include <oneapi/tbb/concurrent_vector.h>
 #include <oneapi/tbb/parallel_for.h>
@@ -30,7 +34,6 @@
 
 #include <boost/log/trivial.hpp>
 
-#include <tbb/parallel_for.h>
 #include <tbb/spin_mutex.h>
 
 #include <Shiny/Shiny.h>
@@ -462,7 +465,15 @@ void PrintObject::make_perimeters()
         [this](const tbb::blocked_range<size_t>& range) {
             for (size_t layer_idx = range.begin(); layer_idx < range.end(); ++ layer_idx) {
                 m_print->throw_if_canceled();
-                m_layers[layer_idx]->make_perimeters();
+                try {
+                    m_layers[layer_idx]->make_perimeters();
+                } catch (const Slic3r::CanceledException &) {
+                    throw;
+                } catch (const std::exception &e) {
+                    throw std::runtime_error(
+                        std::string("layer ") + std::to_string(layer_idx) +
+                        " make_perimeters: " + e.what());
+                }
             }
         }
     );
